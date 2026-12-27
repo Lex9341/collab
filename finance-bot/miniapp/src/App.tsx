@@ -1,5 +1,5 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
-import { api, ApiError, groupDigits, money, type Month, tg, toTiyin, type Tx, type Verdict } from "./api";
+import { api, ApiError, groupDigits, type Item, money, type Month, type Receipt, shrink, tg, toTiyin, type Tx, type Verdict } from "./api";
 
 const TABS = ["Главная", "Операции", "Анализ", "Лишнее", "Настройки"] as const;
 type Tab = (typeof TABS)[number];
@@ -14,7 +14,7 @@ export default function App() {
   const [offset, setOffset] = useState(0);
   const [data, setData] = useState<Month | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<Receipt | "manual" | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -36,6 +36,31 @@ export default function App() {
       setError(e as ApiError);
       return false;
     }
+  };
+
+  const [reading, setReading] = useState(false);
+  const photo = async (file: File) => {
+    setError(null);
+    setReading(true);
+    try {
+      setAdding(await api<Receipt>("POST", "/receipts/photo", await shrink(file)));
+    } catch (e) {
+      setError(e as ApiError);
+    } finally {
+      setReading(false);
+    }
+  };
+
+  const scan = () => {
+    setError(null);
+    if (!tg || !/android|ios/.test(tg.platform) || !tg.isVersionAtLeast("6.4"))
+      return setError(new ApiError(0, "Сканер работает в Telegram на телефоне."));
+    tg.showScanQrPopup({ text: "Наведите камеру на QR внизу чека" }, (qr) => {
+      api<Omit<Receipt, "qr">>("POST", "/receipts/check", { qr })
+        .then((r) => setAdding({ ...r, qr }))
+        .catch(setError);
+      return true;
+    });
   };
 
   if (error?.status === 403)
@@ -77,7 +102,7 @@ export default function App() {
             {error.message}
           </p>
         )}
-        {tab === "Главная" && <Home data={data} onAdd={() => setAdding(true)} />}
+        {tab === "Главная" && <Home data={data} reading={reading} onPhoto={photo} onScan={scan} onAdd={() => setAdding("manual")} />}
         {tab === "Операции" && <Operations data={data} act={act} />}
         {tab === "Анализ" && <Analysis data={data} />}
         {tab === "Лишнее" && <Waste data={data} />}
@@ -93,10 +118,11 @@ export default function App() {
       {adding && (
         <AddExpense
           data={data}
-          onClose={() => setAdding(false)}
+          receipt={adding === "manual" ? null : adding}
+          onClose={() => setAdding(null)}
           onSave={async (body) => {
             const saved = await act(api("POST", "/transactions", body));
-            setAdding(false);
+            setAdding(null);
             if (saved) setOffset(0);
           }}
         />
@@ -153,16 +179,36 @@ function Row({ left, right }: { left: ReactNode; right: ReactNode }) {
   );
 }
 
-function Home({ data, onAdd }: { data: Month; onAdd: () => void }) {
+function Home({ data, reading, onPhoto, onAdd, onScan }: {
+  data: Month;
+  reading: boolean;
+  onPhoto: (file: File) => void;
+  onAdd: () => void;
+  onScan: () => void;
+}) {
   return (
     <>
       <section className="total">
         <small>Потрачено</small>
         <strong>{money(data.total_tiyin)}</strong>
       </section>
-      <button className="primary" onClick={onAdd}>
-        Добавить расход
-      </button>
+      <label className="primary photo" aria-disabled={reading}>
+        {reading ? "Читаю чек…" : "Сфотографировать чек"}
+        <input
+          type="file"
+          accept="image/*"
+          disabled={reading}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) onPhoto(file);
+          }}
+        />
+      </label>
+      <div className="pair">
+        <button onClick={onScan}>QR чека</button>
+        <button onClick={onAdd}>Вручную</button>
+      </div>
       <section>
         <Row left="Отмечено «зря»" right={money(data.waste_tiyin)} />
       </section>
@@ -196,6 +242,7 @@ function Operations({ data, act }: { data: Month; act: Act }) {
           </button>
           {open === t.id && (
             <div className="edit">
+              <Items items={t.items} />
               <div className="choices">
                 {VERDICTS.map(([value, label]) => (
                   <button
@@ -216,6 +263,25 @@ function Operations({ data, act }: { data: Month; act: Act }) {
         </section>
       ))}
     </>
+  );
+}
+
+function Items({ items, onRemove }: { items: Item[]; onRemove?: (index: number) => void }) {
+  if (!items.length) return null;
+  return (
+    <ul className="items">
+      {items.map((item, index) => (
+        <li key={index}>
+          <span>{item.name}</span>
+          <b>{money(item.total_tiyin)}</b>
+          {onRemove && (
+            <button type="button" aria-label={`Убрать: ${item.name}`} onClick={() => onRemove(index)}>
+              ×
+            </button>
+          )}
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -319,21 +385,58 @@ function Settings({ data, act }: { data: Month; act: Act }) {
   );
 }
 
-function AddExpense(props: { data: Month; onClose: () => void; onSave: (body: object) => Promise<void> }) {
-  const [merchant, setMerchant] = useState("");
-  const [amount, setAmount] = useState("");
+function AddExpense(props: { data: Month; receipt: Receipt | null; onClose: () => void; onSave: (body: object) => Promise<void> }) {
+  const { receipt } = props;
+  const [merchant, setMerchant] = useState(receipt?.shop ?? "");
+  const [amount, setAmount] = useState(
+    receipt?.total_tiyin ? groupDigits(String(Math.round(receipt.total_tiyin / 100))) : "",
+  );
+  const [items, setItems] = useState(receipt?.items ?? []);
+  const sum = items.reduce((total, item) => total + item.total_tiyin, 0);
+  // Копейки с чека сохраняем, если человек не менял сумму
+  const read = receipt?.total_tiyin ?? 0;
+  const tiyin = toTiyin(amount) === Math.round(read / 100) * 100 && read ? read : toTiyin(amount);
   const [category, setCategory] = useState("");
   const [busy, setBusy] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
-    await props.onSave({ merchant, amount_tiyin: toTiyin(amount), category: category || null });
+    await props.onSave({
+      merchant,
+      amount_tiyin: tiyin,
+      category: category || null,
+      qr: receipt?.qr,
+      happened_at: receipt?.happened_at,
+      items,
+    });
   };
   return (
     <div className="overlay" onClick={props.onClose}>
       <form className="sheet" role="dialog" aria-label="Новый расход" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
-        <h2>Новый расход</h2>
-        <input autoFocus inputMode="numeric" placeholder="Сумма, сум" aria-label="Сумма" value={amount} onChange={(e) => setAmount(groupDigits(e.target.value))} />
+        <h2>{receipt ? "Проверьте чек" : "Новый расход"}</h2>
+        {receipt && (
+          <>
+            <p>
+              {receipt.happened_at &&
+                `Покупка ${new Date(receipt.happened_at).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}. `}
+              {!tiyin && "Сумму введите с чека."}
+            </p>
+            <Items items={items} onRemove={(index) => setItems(items.filter((_, i) => i !== index))} />
+            {items.length > 0 && (
+              <p className={sum === tiyin ? "hint" : "error"}>
+                {sum === tiyin
+                  ? "Сумма товаров сошлась с итогом."
+                  : `Товаров на ${money(sum)}, это не равно итогу. Проверьте сумму по чеку.`}
+              </p>
+            )}
+            {receipt.url && (
+              <button type="button" className="link" onClick={() => tg?.openLink(receipt.url!)}>
+                Посмотреть чек на сайте налоговой
+              </button>
+            )}
+          </>
+        )}
+        <input autoFocus={!tiyin} inputMode="numeric" placeholder="Сумма, сум" aria-label="Сумма" value={amount} onChange={(e) => setAmount(groupDigits(e.target.value))} />
         <input placeholder="На что, например такси" aria-label="На что" maxLength={200} value={merchant} onChange={(e) => setMerchant(e.target.value)} />
         <CategorySelect data={props.data} value={category} onChange={setCategory} first={["", "Категория: автоматически"]} />
         <button className="primary" disabled={busy || !toTiyin(amount) || !merchant.trim()}>

@@ -1,10 +1,12 @@
 export type Verdict = "need" | "cheaper" | "waste";
+export type Item = { name: string; total_tiyin: number };
 export type Tx = {
   id: number;
   merchant: string;
   amount_tiyin: number;
   category: string;
   verdict: Verdict | null;
+  items: Item[];
   happened_at: string;
 };
 export type Month = {
@@ -28,7 +30,21 @@ export type Month = {
   enough_history: boolean;
 };
 
+export type Receipt = {
+  qr: string | null;
+  url: string | null;
+  happened_at: string | null;
+  shop?: string;
+  total_tiyin?: number | null;
+  items?: Item[];
+  matches?: boolean;
+};
+
 type TelegramApp = {
+  platform: string;
+  isVersionAtLeast(version: string): boolean;
+  showScanQrPopup(params: { text: string }, callback: (text: string) => boolean): void;
+  openLink(url: string): void;
   initData: string;
   ready(): void;
   expand(): void;
@@ -52,9 +68,9 @@ export async function api<T = void>(method: string, path: string, body?: unknown
       method,
       headers: {
         Authorization: "tma " + (tg?.initData ?? ""),
-        ...(body ? { "Content-Type": "application/json" } : {}),
+        ...(body && !(body instanceof Blob) ? { "Content-Type": "application/json" } : {}),
       },
-      body: body ? JSON.stringify(body) : undefined,
+      body: body instanceof Blob ? body : body ? JSON.stringify(body) : undefined,
     });
   } catch {
     throw new ApiError(0, "Нет связи с сервером");
@@ -77,3 +93,19 @@ export const groupDigits = (text: string) =>
     .replace(/\D/g, "")
     .slice(0, 10)
     .replace(/\B(?=(\d{3})+$)/g, " ");
+
+/** Уменьшаем фото перед отправкой: мобильный интернет медленный. */
+export async function shrink(file: File): Promise<Blob> {
+  try {
+    const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+    const scale = Math.min(1, 2400 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/jpeg", 0.85));
+    return blob ?? file;
+  } catch {
+    return file;
+  }
+}

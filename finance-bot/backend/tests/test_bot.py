@@ -1,13 +1,16 @@
 import asyncio
+import io
 from datetime import datetime
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.types import CallbackQuery, Chat, Message, Update, User
+from aiogram.types import CallbackQuery, Chat, Message, PhotoSize, Update, User
 
+from app.bot import handlers
 from app.bot.handlers import make_router
 from app.bot.menu import set_all_buttons
 from app.config import settings
+from app.core.ocr import Photo
 
 
 class FakeTelegram(BaseSession):
@@ -27,6 +30,13 @@ class FakeTelegram(BaseSession):
 
 def test_main_scenario(sessions, monkeypatch):
     monkeypatch.setattr(settings, "app_url", "https://old.example")
+
+    async def download(self, file):
+        return io.BytesIO(b"x")
+
+    monkeypatch.setattr(Bot, "download", download)
+    monkeypatch.setattr(handlers, "read_photo", lambda data: Photo(
+        shop="Makro", total_tiyin=400000, items=[("Non", 400000)]))
     asyncio.run(scenario(sessions))
 
 
@@ -45,6 +55,14 @@ async def scenario(sessions):
         await dp.feed_update(bot, Update(update_id=1, message=message(text, who, kind)))
         return telegram.sent[-1] if telegram.sent else None
 
+    async def send_photo(who=1):
+        telegram.sent.clear()
+        picture = message(None, who).model_copy(update={
+            "message_id": 50,
+            "photo": [PhotoSize(file_id="f", file_unique_id="u", width=9, height=9)]})
+        await dp.feed_update(bot, Update(update_id=1, message=picture))
+        return telegram.sent[-1]
+
     async def press(data, who=1):
         telegram.sent.clear()
         call = CallbackQuery(id="1", chat_instance="1", data=data, message=message("x", who),
@@ -57,6 +75,8 @@ async def scenario(sessions):
     assert "трат пока нет" in (await send("/month")).text
     assert "25 000 сум" in (await send("такси <b> 25000")).text
     assert await send("такси 25000", kind="group") is None
+    link = "https://ofd.soliq.uz/check?t=UZ1&r=25000&c=20261227120000&s=1"
+    assert "фото чека" in (await send(link)).text  # цифры ссылки не сумма
     assert "Зря" in (await press("v:1:waste")).text
     assert "Кафе" in (await press("s:1:cafe")).text
     assert "25 000 сум" in (await send("/month")).text
@@ -79,5 +99,11 @@ async def scenario(sessions):
     assert len(telegram.sent) == 2
     assert "несколько сумм" in (await send("такси 25000 обед 40000")).text
     assert "88 000 сум" in (await send("/month")).text
+    photo = await send_photo()
+    assert "Non: 4 000 сум" in photo.text and "сошлась" in photo.text
+    assert "обработан" in (await press("r:50", who=2)).text  # чужой чек не записать
+    assert "товаров: 1" in (await press("r:50")).text
+    assert "обработан" in (await press("r:50")).text  # второе нажатие не создаёт дубль
+    assert "92 000 сум" in (await send("/month")).text
     await press("del:yes")
     assert "Telegram ID" in (await send("/month")).text

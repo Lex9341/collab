@@ -5,6 +5,9 @@ SQLAlchemy==2.1.10
 alembic==1.20.1
 pydantic-settings==2.16.4
 tzdata
+tesserocr==2.13.0
+pillow==13.0.0
+zxing-cpp==3.2.2
 # разработка
 pytest==9.2.0
 httpx==0.29.0

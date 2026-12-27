@@ -37,6 +37,27 @@ class Transaction(Base):
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
+class Receipt(Base):
+    """Отсканированный чек. Один чек нельзя добавить дважды."""
+
+    __tablename__ = "receipts"
+    __table_args__ = (UniqueConstraint("user_id", "fiscal_key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    transaction_id: Mapped[int] = mapped_column(ForeignKey("transactions.id", ondelete="CASCADE"))
+    fiscal_key: Mapped[str] = mapped_column(String(200))
+    url: Mapped[str] = mapped_column(String(300))
+
+
+class ReceiptItem(Base):
+    __tablename__ = "receipt_items"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    transaction_id: Mapped[int] = mapped_column(
+        ForeignKey("transactions.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    total_tiyin: Mapped[int] = mapped_column(BigInteger)
+
+
 class Rule(Base):
     """Категория, которую пользователь сам выбрал для этого места."""
 

@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager, suppress
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
+from aiogram.exceptions import TelegramNetworkError
 from aiogram.types import BotCommand
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -43,6 +44,16 @@ async def run_bot(sessions) -> None:
                 await asyncio.gather(tunnel, return_exceptions=True)
 
 
+async def keep_bot(sessions, pause: float = 10) -> None:
+    """Ноутбук может включиться раньше, чем появится интернет."""
+    while True:
+        try:
+            return await run_bot(sessions)
+        except TelegramNetworkError:
+            log.warning("Нет связи с Telegram, повтор через %s секунд", pause)
+            await asyncio.sleep(pause)
+
+
 def bot_stopped(task: asyncio.Task) -> None:
     if not task.cancelled() and task.exception():
         log.error("Бот остановился: %s", task.exception())
@@ -53,7 +64,7 @@ async def lifespan(app: FastAPI):
     app.state.sessions = make_sessions(settings.database_url)
     task = None
     if settings.bot_token:
-        task = asyncio.create_task(run_bot(app.state.sessions))
+        task = asyncio.create_task(keep_bot(app.state.sessions))
         task.add_done_callback(bot_stopped)
     else:
         log.warning("BOT_TOKEN пустой: бот не запущен, приложение никого не пустит")

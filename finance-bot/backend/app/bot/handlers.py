@@ -1,3 +1,4 @@
+import asyncio
 from html import escape
 
 from aiogram import F, Router
@@ -16,9 +17,13 @@ from app.config import settings
 from app.core import service
 from app.core.categories import CATEGORIES, find_category
 from app.core.money import NO_NAME, SeveralAmounts, fmt, parse_expense
+from app.core.ocr import MAX_BYTES, BadPhoto, read_photo
 from app.core.ratelimit import RateLimit
 
+SCAN = ("Пришлите сюда фото чека: я прочитаю товары и сумму. Снимайте ровно, при хорошем свете, "
+        "чек на весь кадр. Фото я не сохраняю.")
 COMMANDS = {
+    "scan": "Сканировать чек",
     "month": "Отчёт за месяц",
     "waste": "Лишние траты",
     "limit": "Поставить лимит",
@@ -97,6 +102,8 @@ def month_text(report: dict) -> str:
 def make_router(sessions) -> Router:
     router = Router()
     limiter = RateLimit(settings.requests_per_minute)
+    photo_limiter = RateLimit(6)
+    drafts: dict[int, object] = {}  # прочитанный чек, пока ждём подтверждения
     waiting: dict[int, str] = {}  # на что потратили, пока ждём сумму
 
     @router.message.outer_middleware()
@@ -130,6 +137,11 @@ def make_router(sessions) -> Router:
     @router.message(Command("help"))
     async def start(message: Message):
         await message.answer(help_text(), reply_markup=app_button())
+
+    @router.message(Command("scan"))
+    @router.message(F.text.contains("://"))  # в ссылке есть цифры, но это не сумма
+    async def scan(message: Message):
+        await message.answer(SCAN)
 
     @router.message(Command("month"))
     async def month(message: Message, s, user):
@@ -175,6 +187,7 @@ def make_router(sessions) -> Router:
         if call.data == "del:yes":
             service.delete_user(s, user)
             waiting.pop(call.from_user.id, None)
+            drafts.pop(call.from_user.id, None)
             await call.message.edit_text("Все ваши данные удалены. Начать заново: /start")
         else:
             await call.message.edit_text("Ничего не удалено.")
@@ -212,9 +225,62 @@ def make_router(sessions) -> Router:
                 text += f"\n\n⚠️ Лимит «{item['title']}»: использовано {item['percent']}%"
             await message.answer(text, reply_markup=tx_keyboard(tx.id))
 
+    @router.message(F.photo | F.document.mime_type.startswith("image/"))
+    async def receipt(message: Message, s, user):
+        if not photo_limiter.allow(message.from_user.id):
+            await message.answer("Не больше 6 фото в минуту, подождите немного.")
+            return
+        file = message.photo[-1] if message.photo else message.document
+        if (file.file_size or 0) > MAX_BYTES:
+            await message.answer("Фото больше 10 МБ")
+            return
+        await message.answer("Читаю чек…")
+        data = await message.bot.download(file)
+        try:
+            photo = await asyncio.to_thread(read_photo, data.read())
+        except BadPhoto as error:
+            await message.answer(str(error))
+            return
+        if photo.qr and service.find_receipt(s, user, photo.qr):
+            await message.answer("Этот чек уже добавлен")
+            return
+        lines = [f"• {escape(name)}: {fmt(amount)}" for name, amount in photo.items[:30]]
+        if not photo.total_tiyin:
+            await message.answer("\n".join(["Не нашёл итог чека.", *lines, "",
+                                 "Снимите ровнее и ближе или напишите: <code>продукты 87500</code>"]))
+            return
+        drafts[message.from_user.id] = (message.message_id, photo)
+        check = ("Сумма товаров сошлась с итогом." if photo.matches else
+                 "⚠️ Товары не сошлись с итогом: часть строк прочитана неточно. Проверьте сумму.")
+        await message.answer(
+            "\n".join([f"<b>{escape(photo.shop or 'Чек')}: {fmt(photo.total_tiyin)}</b>", *lines, "",
+                       check]),
+            reply_markup=kb([("Записать", f"r:{message.message_id}"), ("Не надо", "r:0")]))
+
+    @router.callback_query(F.data.regexp(r"^r:\d+$"))
+    async def save_receipt(call: CallbackQuery, s, user):
+        await call.answer()
+        number, photo = drafts.get(call.from_user.id, (None, None))
+        if call.data == "r:0":
+            drafts.pop(call.from_user.id, None)
+            await call.message.edit_text("Чек не записан.")
+            return
+        if call.data != f"r:{number}":
+            await call.message.edit_text("Этот чек уже обработан. Пришлите фото ещё раз.")
+            return
+        drafts.pop(call.from_user.id)
+        try:
+            tx = service.add_expense(s, user, photo.shop or "Чек", photo.total_tiyin, None,
+                                     photo.qr, photo.items, photo.happened_at)
+        except service.DuplicateReceipt:
+            await call.message.edit_text("Этот чек уже добавлен")
+            return
+        text = f"Записал, товаров: {len(photo.items)}\n" + tx_text(tx)
+        await call.message.edit_text(text, reply_markup=tx_keyboard(tx.id))
+
     @router.message()
     async def other(message: Message):
-        await message.answer("Фото, файлы и голос пока не читаю. Напишите текстом: "
+        await message.answer("Это пока не читаю. Пришлите фото чека или напишите текстом: "
                              "<code>такси 25000</code>")
 
     @router.callback_query(F.data.regexp(r"^[vcxs]:\d+(:\w+)?$"))

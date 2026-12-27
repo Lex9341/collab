@@ -7,11 +7,13 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.categories import CATEGORIES, guess_category
+from app.core.receipt import ReceiptQr
 from app.core.waste import find_waste
-from app.db.models import Limit, Rule, Transaction, User, utcnow
+from app.db.models import Limit, Receipt, ReceiptItem, Rule, Transaction, User, utcnow
 
 VERDICTS = {"need": "Нужно", "cheaper": "Можно было дешевле", "waste": "Зря"}
 
@@ -35,17 +37,53 @@ def delete_user(s: Session, user: User) -> None:
     s.commit()
 
 
+class DuplicateReceipt(ValueError):
+    pass
+
+
+def find_receipt(s: Session, user: User, qr: ReceiptQr) -> Transaction | None:
+    return s.scalar(select(Transaction).join(Receipt).where(
+        Receipt.user_id == user.id, Receipt.fiscal_key == qr.fiscal_key))
+
+
 def add_expense(s: Session, user: User, merchant: str, amount_tiyin: int,
-                category: str | None = None) -> Transaction:
+                category: str | None = None, qr: ReceiptQr | None = None,
+                items: list[tuple[str, int]] = (),
+                happened_at: datetime | None = None) -> Transaction:
     if not category:
         category = s.scalar(select(Rule.category).where(
             Rule.user_id == user.id, Rule.merchant == merchant.lower()
         )) or guess_category(merchant)
+        if category == "other" and items:
+            category = guess_category(" ".join(name for name, _ in items))
     tx = Transaction(user_id=user.id, merchant=merchant, amount_tiyin=amount_tiyin,
-                     category=category)
+                     category=category, source="receipt_photo" if items else "receipt_qr" if qr else "manual")
+    happened_at = (qr and qr.happened_at) or happened_at
+    if happened_at:
+        tx.happened_at = happened_at
     s.add(tx)
-    s.commit()
+    try:
+        s.flush()
+        if qr:
+            s.add(Receipt(user_id=user.id, transaction_id=tx.id, fiscal_key=qr.fiscal_key,
+                          url=qr.url))
+        s.add_all(ReceiptItem(transaction_id=tx.id, name=name, total_tiyin=amount)
+                  for name, amount in items)
+        s.commit()
+    except IntegrityError:
+        s.rollback()
+        raise DuplicateReceipt from None
     return tx
+
+
+def items_by_tx(s: Session, user: User, txs: list[Transaction]) -> dict[int, list[ReceiptItem]]:
+    result: dict[int, list[ReceiptItem]] = {}
+    ids = [t.id for t in txs if t.source == "receipt_photo"]
+    for item in s.scalars(select(ReceiptItem).join(Transaction).where(
+            Transaction.user_id == user.id, ReceiptItem.transaction_id.in_(ids))
+            .order_by(ReceiptItem.id)):
+        result.setdefault(item.transaction_id, []).append(item)
+    return result
 
 
 def get_tx(s: Session, user: User, tx_id: int) -> Transaction | None:
