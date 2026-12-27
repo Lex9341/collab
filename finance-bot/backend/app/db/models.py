@@ -1,0 +1,59 @@
+from datetime import UTC, datetime
+
+from sqlalchemy import BigInteger, ForeignKey, Index, String, UniqueConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+def utcnow() -> datetime:
+    """Время в базе всегда UTC, без пометки пояса."""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    telegram_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    timezone: Mapped[str] = mapped_column(String(64), default="Asia/Tashkent")
+    consent_at: Mapped[datetime | None]
+
+
+class Transaction(Base):
+    __tablename__ = "transactions"
+    __table_args__ = (Index("ix_transactions_user_time", "user_id", "happened_at"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    source: Mapped[str] = mapped_column(String(20), default="manual")
+    direction: Mapped[str] = mapped_column(String(10), default="expense")
+    amount_tiyin: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(String(3), default="UZS")
+    happened_at: Mapped[datetime] = mapped_column(default=utcnow)
+    merchant: Mapped[str] = mapped_column(String(200))
+    category: Mapped[str] = mapped_column(String(20))
+    verdict: Mapped[str | None] = mapped_column(String(10))
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Rule(Base):
+    """Категория, которую пользователь сам выбрал для этого места."""
+
+    __tablename__ = "rules"
+    __table_args__ = (UniqueConstraint("user_id", "merchant"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    merchant: Mapped[str] = mapped_column(String(200))
+    category: Mapped[str] = mapped_column(String(20))
+
+
+class Limit(Base):
+    """Лимит на каждый месяц. category = "total" означает общий лимит."""
+
+    __tablename__ = "limits"
+    __table_args__ = (UniqueConstraint("user_id", "category"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    category: Mapped[str] = mapped_column(String(20))
+    amount_tiyin: Mapped[int] = mapped_column(BigInteger)
