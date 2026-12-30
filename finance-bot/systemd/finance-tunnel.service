@@ -1,0 +1,12 @@
+[Unit]
+Description=Адрес приложения для Akira Finance Control
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=%h/finance-bot/backend
+ExecStart=%h/finance-bot/backend/.venv/bin/python -m app.tunnel
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

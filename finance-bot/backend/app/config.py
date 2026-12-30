@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     miniapp_url: str = ""
     # Путь к cloudflared: временный https-адрес, если своего домена (MINIAPP_URL) нет
     cloudflared: str = ""
+    # Туннель держит отдельная служба (python -m app.tunnel), бот берёт адрес из файла
+    tunnel_service: bool = False
+    address_file: Path = ROOT / "backend" / "app_address.txt"
     port: int = 8000
     photos_dir: Path = ROOT / "backend" / "photos"  # фото чеков, в git не попадают
     copies_dir: Path = ROOT.with_name(ROOT.name + "-copies")  # ежедневные копии базы и фото

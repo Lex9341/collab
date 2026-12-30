@@ -15,7 +15,7 @@ from app.bot.handlers import COMMANDS, make_router
 from app.bot.menu import set_all_buttons
 from app.config import ROOT, settings
 from app.db.session import make_sessions
-from app.tunnel import keep_tunnel
+from app.tunnel import follow_address, keep_tunnel
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("finance-bot")
@@ -35,6 +35,8 @@ async def run_bot(sessions) -> None:
         tunnel = None
         if settings.miniapp_url.startswith("https://"):
             await show_app(settings.miniapp_url)
+        elif settings.tunnel_service:
+            tunnel = asyncio.create_task(follow_address(show_app))
         elif settings.cloudflared:
             tunnel = asyncio.create_task(keep_tunnel(settings.cloudflared, settings.port, show_app))
         try:

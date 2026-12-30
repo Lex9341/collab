@@ -1,0 +1,11 @@
+[Unit]
+Description=Akira Finance Control: Telegram-бот расходов
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/finance-bot/run.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

@@ -66,7 +66,7 @@ CONSENT = (
 
 
 def help_text() -> str:
-    return HELP + (APP_HINT if settings.miniapp_url or settings.cloudflared else "")
+    return HELP + (APP_HINT if settings.miniapp_url or settings.cloudflared or settings.tunnel_service else "")
 
 
 def kb(*rows: list[tuple[str, str]]) -> InlineKeyboardMarkup:
