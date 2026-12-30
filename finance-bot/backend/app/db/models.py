@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import BigInteger, Float, ForeignKey, Index, String, UniqueConstraint
+from sqlalchemy import JSON, BigInteger, Float, ForeignKey, Index, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -45,8 +45,27 @@ class Receipt(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     transaction_id: Mapped[int] = mapped_column(ForeignKey("transactions.id", ondelete="CASCADE"))
-    fiscal_key: Mapped[str] = mapped_column(String(200))
-    url: Mapped[str] = mapped_column(String(300))
+    fiscal_key: Mapped[str | None] = mapped_column(String(200))  # None, если QR не прочитался
+    url: Mapped[str | None] = mapped_column(String(300))
+    discount_tiyin: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    payment: Mapped[str] = mapped_column(String(10), default="", server_default="")
+    timed: Mapped[bool] = mapped_column(default=False, server_default="0")  # время с чека, а не полдень
+    photo: Mapped[str] = mapped_column(String(100), default="", server_default="")
+    photo_hash: Mapped[str] = mapped_column(String(64), default="", server_default="")
+
+
+class ReceiptDraft(Base):
+    """Прочитанный, но ещё не сохранённый чек. Лежит в базе, поэтому переживает перезапуск."""
+
+    __tablename__ = "receipt_drafts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    # Заполнено, когда исправляют уже сохранённый чек
+    transaction_id: Mapped[int | None] = mapped_column(ForeignKey("transactions.id", ondelete="CASCADE"))
+    data: Mapped[dict] = mapped_column(JSON)
+    photo: Mapped[str] = mapped_column(String(100), default="")
+    photo_hash: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
 class ReceiptItem(Base):
@@ -55,8 +74,9 @@ class ReceiptItem(Base):
     transaction_id: Mapped[int] = mapped_column(
         ForeignKey("transactions.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(200))
-    total_tiyin: Mapped[int] = mapped_column(BigInteger)  # за всё количество
+    total_tiyin: Mapped[int] = mapped_column(BigInteger)  # за всё количество; 0 — цена не видна
     quantity: Mapped[float] = mapped_column(Float, default=1, server_default="1")
+    discount_tiyin: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")  # уже вычтена
 
 
 class UzumPrice(Base):
@@ -92,4 +112,14 @@ class Limit(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     category: Mapped[str] = mapped_column(String(20))
+    amount_tiyin: Mapped[int] = mapped_column(BigInteger)
+
+
+class Goal(Base):
+    """На что человек копит. Одна цель на человека."""
+
+    __tablename__ = "goals"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
+    title: Mapped[str] = mapped_column(String(100))
     amount_tiyin: Mapped[int] = mapped_column(BigInteger)

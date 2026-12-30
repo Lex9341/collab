@@ -141,7 +141,7 @@ def _tiyin(text: str) -> int:
 
 
 def read_official(data: bytes):
-    from app.core.ocr import Line, Photo
+    from app.core.ocr import Line, Photo, find_payment
 
     image = open_pdf(data)
     width = image.width
@@ -160,6 +160,10 @@ def read_official(data: bytes):
         for (_, top), (bottom, _) in pairwise(lines):
             if item := _item(reader, top, bottom, (left, middle, right, width)):
                 items.append(Line(*item))
+            elif len(_bands(image.crop((0, top, left, bottom)))) > 2:
+                # Количество или цена не прочитались: товар не теряем, спросим у человека
+                name = " ".join(reader.read((0, top, left, bottom)).splitlines()[:1])
+                items.append(Line(name[:200] or f"Товар №{len(items) + 1}", 0, doubt="price"))
         kassa = reader.kassa(lines[0][0])
         foot = reader.read((0, lines[-1][1], width, min(image.height, lines[-1][1] + width // 3)))
     finally:
@@ -170,10 +174,11 @@ def read_official(data: bytes):
     if not items and not total:
         raise NotReceipt("Не нашёл в этом PDF товаров и итога.")
     return Photo(shop=_firm(head), total_tiyin=_tiyin(total[1]) if total else None, items=items,
-                 happened_at=qr and qr.happened_at, qr=qr)
+                 happened_at=qr and qr.happened_at, qr=qr,
+                 payment=find_payment(foot.splitlines()))
 
 
-def _item(reader: _Reader, top: int, bottom: int, columns) -> tuple[str, int, float] | None:
+def _item(reader: _Reader, top: int, bottom: int, columns) -> tuple[str, int, float, int] | None:
     left, middle, right, width = columns
     image = reader.image
     for a, b in _bands(image.crop((middle, top, right, bottom))):
@@ -200,9 +205,9 @@ def _item(reader: _Reader, top: int, bottom: int, columns) -> tuple[str, int, fl
     if m := re.search(r"^\s*(\d[\d.,]*)\s*/\s*(\d[\d.,]*)\s*$", details, re.MULTILINE):
         discount = sum(round(float(x.replace(",", "") or 0) * 100) for x in m.groups())
     amount = _tiyin(price)
-    if discount < amount:
-        amount -= discount
-    return name[:200] or "Товар", amount, float(quantity.replace(",", ".")) or 1
+    if discount >= amount:
+        discount = 0
+    return name[:200] or "Товар", amount - discount, float(quantity.replace(",", ".")) or 1, discount
 
 
 def _firm(head: str) -> str:

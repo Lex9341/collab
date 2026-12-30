@@ -156,3 +156,33 @@ p + .danger { margin-top: 10px; }
 .order .link { min-height: 32px; padding: 0; }
 .order.off > .row:first-child { opacity: 0.5; text-decoration: line-through; }
 label.row small { display: block; }
+.today { background: linear-gradient(110deg, color-mix(in srgb, var(--income) 18%, var(--card)), var(--card) 70%); }
+.today.over { background: linear-gradient(110deg, color-mix(in srgb, #d9405a 18%, var(--card)), var(--card) 70%); }
+.today strong { display: block; font-size: 30px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.today .bar i { background: var(--income); } .today .bar .near { background: #d98a00; } .today .bar .over { background: #e5484d; }
+.today .row small, .goal .row small { display: block; font-size: 13px; }
+.today .end, .goal .end { text-align: right; }
+.goal .bar i { background: #8a55e8; }
+.flat { min-height: 36px; padding: 0; }
+.lines { display: grid; gap: 8px; }
+.uzum-mark.payme { background: #0b7f86; }
+.uzum-open.payme { border-color: #33bfc7; }
+.shots { display: grid; gap: 8px; }
+.field { display: grid; gap: 4px; min-width: 0; color: var(--muted); font-size: 14px; }
+.field input, .field select { color: var(--text); font-size: 16px; }
+.good { color: var(--good); }
+.goods { display: grid; margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.goods li { padding: 10px 0; border-top: 1px solid var(--line); }
+.goods li:first-child { border: 0; }
+.goods .item, .unsaved .item { min-height: 32px; }
+.goods small, .hit { display: block; }
+.goods .edit { padding: 12px; border-radius: 12px; background: var(--bg); }
+.ask { margin: 0; border: 1px solid var(--accent); }
+.ask p { white-space: pre-line; margin-bottom: 12px; overflow-wrap: anywhere; }
+.picture { display: grid; gap: 8px; }
+.picture img { width: 100%; border-radius: 12px; background: #fff; }
+.done { display: grid; justify-items: center; gap: 8px; text-align: center; }
+.done .badge { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--income); color: #fff; }
+.done .icon { width: 30px; height: 30px; margin: 0; color: #fff; }
+.done .primary { width: 100%; margin-top: 8px; }
+.unsaved { border-color: var(--danger); }

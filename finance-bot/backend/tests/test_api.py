@@ -60,7 +60,7 @@ def test_receipt_scan(client):
     for h in (a, b):
         client.post("/api/consent", headers=h)
     seen = client.post("/api/receipts/check", json={"qr": QR}, headers=a).json()
-    assert seen == {"url": QR, "happened_at": "2026-11-30T18:30:00+00:00", "number": "77"}
+    assert (seen["url"], seen["happened_at"], seen["number"]) == (QR, "2026-11-30T18:30:00+00:00", "77")
     body = {"merchant": "Korzinka", "amount_tiyin": 100, "qr": QR}
     tx = client.post("/api/transactions", json=body, headers=a).json()
     assert tx["happened_at"] == "2026-11-30T18:30:00+00:00"
@@ -95,7 +95,8 @@ def test_receipt_photo(client, monkeypatch):
     monkeypatch.setattr(routes, "read_photo", lambda data: Photo(
         shop="Makro", total_tiyin=400000, items=[Line("Non oq", 400000, 2)]))
     seen = client.post("/api/receipts/photo", content=b"x", headers=h).json()
-    assert seen["matches"] and seen["items"] == [{"name": "Non oq", "total_tiyin": 400000, "quantity": 2}]
+    assert seen["items"] == [{"name": "Non oq", "total_tiyin": 400000, "quantity": 2,
+                              "discount_tiyin": 0, "doubt": ""}]
     body = {"merchant": "Лавка", "amount_tiyin": 400000, "items": seen["items"]}
     client.post("/api/transactions", json=body, headers=h)
     tx = client.get("/api/month", headers=h).json()["transactions"][0]

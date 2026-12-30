@@ -1,4 +1,6 @@
-"""Чтение фото чека на этом же компьютере. Фото никуда не отправляется и не сохраняется."""
+"""Чтение фото чека на этом же компьютере. Фото никуда не отправляется.
+
+Цены здесь не придумываются: что не прочиталось или вызывает сомнение, помечено в doubt."""
 
 import io
 import os
@@ -9,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
+from itertools import pairwise
 from pathlib import Path
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
@@ -40,6 +43,8 @@ class Line(NamedTuple):
     name: str
     total_tiyin: int
     quantity: float = 1
+    discount_tiyin: int = 0  # уже вычтена из total_tiyin
+    doubt: str = ""  # price, quantity — проверить; computed — цена вычислена из итога
 
 
 @dataclass
@@ -50,17 +55,28 @@ class Photo:
     happened_at: datetime | None = None
     qr: ReceiptQr | None = None
     guessed: str = ""  # товар, цену которого пришлось вычислить из итога
+    timed: bool = True  # на чеке видно и время, а не только день
+    payment: str = ""  # card, cash, mixed или пусто, если не видно
+    discount_tiyin: int = 0  # скидка на весь чек, как она напечатана внизу
+    doubts: list[str] = field(default_factory=list)  # shop, day, total: прочитано неуверенно
     # Возможные суммы строк (с количеством) и итога: цифры на фото легко спутать
     options: list[dict[int, float]] = field(default_factory=list, repr=False)
     totals: list[int] = field(default_factory=list, repr=False)
     starts: list[int] = field(default_factory=list, repr=False)  # строки «1. Хлеб»
     end: int | None = field(default=None, repr=False)  # строка итога
     places: list[float] = field(default_factory=list, repr=False)  # строка или высота товара
+    offs: list[int] = field(default_factory=list, repr=False)  # скидка на каждый товар
+    proved: list[int] = field(default_factory=list, repr=False)  # цена, которую подтвердил налог
+    exact: list[bool] = field(default_factory=list, repr=False)  # цена и налог совпали целиком
+    odd: list[bool] = field(default_factory=list, repr=False)  # видно умножение, но не прочиталось
+    numbers: list[int] = field(default_factory=list, repr=False)  # номера товаров на чеке
 
     @property
     def matches(self) -> bool:
         """Сумма товаров сошлась с итогом чека."""
-        return bool(self.items) and not self.guessed and sum(i.total_tiyin for i in self.items) == self.total_tiyin
+        total = sum(i.total_tiyin for i in self.items)
+        return (bool(self.items) and not self.guessed and all(i.total_tiyin for i in self.items)
+                and self.total_tiyin in (total, total - self.discount_tiyin))
 
 
 def read_photo(data: bytes) -> Photo:
@@ -86,7 +102,8 @@ def read_photo(data: bytes) -> Photo:
         _busy.release()
     photo.qr = next((qr for c in codes if (qr := parse_qr(c.text))), None)
     if photo.qr and photo.qr.happened_at:
-        photo.happened_at = photo.qr.happened_at
+        photo.happened_at, photo.timed = photo.qr.happened_at, True
+        photo.doubts = [d for d in photo.doubts if d != "day"]
     return photo
 
 
@@ -290,7 +307,7 @@ def _with_prices(reading: Reading, prices: list[tuple[float, int]]) -> Reading:
         if count < 2 or amount in new.options[i]:
             continue
         if not line.total_tiyin or str(amount).endswith(str(line.total_tiyin)):
-            new.items[i] = Line(line.name, amount)
+            new.items[i] = line._replace(total_tiyin=amount)
         new.options[i][amount] = 1.0
     return Reading(reading.lang, rows, reading.text, new)
 
@@ -364,53 +381,131 @@ def _combine(found: list[Reading], script: str) -> Photo:
     heights = sorted(w[0][2][3] - w[0][2][1] for r in found for w in r.rows if w)
     near = heights[len(heights) // 2] * 0.6 if heights else 0
 
-    def build(base: Photo, amounts: list[int], total: int | None) -> Photo:
+    discounts = Counter(r.discount_tiyin for r in readings if r.discount_tiyin)
+    # Скидки у товаров и строка скидки внизу проверяют друг друга
+    discount = next((d for d in discounts if any(sum(r.offs) == d for r in readings)),
+                    discounts.most_common(1)[0][0] if discounts else 0)
+    payments = Counter(r.photo.payment for r in found if r.photo.payment)
+    days = Counter((r.happened_at, r.timed) for r in readings if r.happened_at)
+    # Время важнее: одна и та же дата бывает на чеке и со временем, и без него
+    day = max(days, key=lambda d: (days[d] > 1, d[1], days[d]), default=(None, True))
+
+    def build(base: Photo, amounts: list[int], total: int | None, sure: list[bool]) -> Photo:
         items = []
         for i, a in enumerate(amounts):
             names = [r.items[j].name for r, j in _at(named, base.places[i], near)]
-            items.append(Line(_agreed(names or [base.items[i].name]), a,
-                              _quantity(a, [r.options[j] for r, j in
-                                            _at(readings, base.places[i], near)])))
-        return Photo(
-            shop=shop, total_tiyin=total, items=items,
-            happened_at=next((r.happened_at for r in readings if r.happened_at), None))
+            name = _agreed(names or [base.items[i].name])
+            same = _at(readings, base.places[i], near)
+            quantity = _quantity(a, [r.options[j] for r, j in same])
+            offs = Counter(r.offs[j] for r, j in same if r.offs[j] and a in r.options[j])
+            proved = sum(3 if r.exact[j] else 1 for r, j in same if r.proved[j] == a) > 1
+            doubt = ""
+            if not a or not sure[i] or (a < _TINY and not proved):
+                doubt = "price"
+            elif quantity == 1 and (_WEIGHED.search(name) or any(r.odd[j] for r, j in same)):
+                doubt = "quantity"  # товар на вес или несколько штук, а число не прочиталось
+            items.append(Line(name, a, quantity, offs.most_common(1)[0][0] if offs else 0, doubt))
+        photo = Photo(
+            shop=shop, total_tiyin=total, items=items, happened_at=day[0], timed=day[1],
+            payment=payments.most_common(1)[0][0] if payments else "", discount_tiyin=discount)
+        if day[0] and days[day] < 2:
+            photo.doubts.append("day")
+        if discount and discounts[discount] < 2 and not any(sum(r.offs) == discount for r in readings):
+            photo.doubts.append("discount")
+        if total and votes[total] < 2 and not photo.matches:
+            photo.doubts.append("total")
+        if shop and shop not in _BRANDS and not any(r.photo.shop == shop for r in found if _COMPANY.search(
+                r.text) or _QUOTED.search(r.text)):
+            photo.doubts.append("shop")
+        return photo
 
-    for total in totals:
+    # Скидка внизу чека бывает уже учтена в ценах, а бывает и нет
+    for total, goal in [(t, g) for t in totals for g in dict.fromkeys((t, t + discount))]:
         fits = []
         for base in readings:
             rows = [_costs(_at(readings, place, near)) for place in base.places]
             if len(rows) == 1 and len(_at(readings, base.places[0], near)) < 2:
                 continue  # единственный товар равен итогу: это может быть сама строка итога
             # Исправлять строки можно только под итог, который прочитан хотя бы дважды
-            if fit := _fit(rows, total, 3 if votes[total] > 1 else 0):
-                fits.append((fit[0], base, fit[1]))
+            if fit := _fit(rows, goal, 3 if votes[total] > 1 else 0):
+                fits.append((fit[0], base, fit[1], [r[a] < 2 for r, a in zip(rows, fit[1], strict=True)]))
         if fits:
-            _, base, amounts = min(fits, key=lambda f: f[0])
-            return build(base, amounts, total)
+            _, base, amounts, sure = min(fits, key=lambda f: f[0])
+            return build(base, amounts, total, sure)
     for total in totals:
         if votes[total] > 1 and (found_one := _by_remainder(readings, named, total, near)):
             base, amounts, index = found_one
-            photo = build(base, amounts, total)
+            photo = build(base, amounts, total, [True] * len(amounts))
             photo.guessed = photo.items[index].name
+            photo.items[index] = photo.items[index]._replace(doubt="computed")
             return photo
     best = max(named, key=lambda r: len(r.items))
     if not best.items:
         best = max(readings, key=lambda r: len(r.items))
-    photo = build(best, [i.total_tiyin for i in best.items], totals[0] if totals else None)
-    photo.items = [i for i in photo.items if i.total_tiyin]
+    # С итогом не сошлось: берём самое подтверждённое прочтение каждой цены и ничего не выбрасываем
+    picked = [_likely(_at(readings, place, near)) for place in best.places]
+    photo = build(best, [a for a, _ in picked], totals[0] if totals else None, [ok for _, ok in picked])
+    _add_missing(photo, best, readings)
     return photo
+
+
+_TINY = 1000 * 100  # дешевле 1000 сум товаров почти нет: чаще это потерянное начало цены
+_WEIGHED = re.compile(r"[,.]?\s*\b(?:k[gdao9]|кг|вес)\W*$", re.IGNORECASE)
+
+
+def _proof(same: list[tuple[Photo, int]]) -> Counter:
+    """Сколько раз подтверждена каждая сумма товара."""
+    proof = Counter()
+    for r, j in same:
+        for amount, quantity in r.options[j].items():
+            if amount and quantity != 1:
+                proof[amount] += 2  # цена × количество = сумма
+            elif amount and amount == r.items[j].total_tiyin:
+                proof[amount] += 1
+        if r.proved[j]:
+            # Цена и налог прочитаны и совпали — это сильно. Если от цены виден только хвост,
+            # одного прочтения мало: в налоге тоже бывает лишняя цифра
+            proof[r.proved[j]] += 3 if r.exact[j] else 1
+    # Налог подтвердил «18 300»: значит, прочтения «300» — это её хвост
+    for whole in {a for a in proof if proof[a] > 1 and any(r.proved[j] == a for r, j in same)}:
+        for amount in [a for a in proof if a != whole and _is_tail(a, whole)]:
+            proof[whole] += proof.pop(amount)
+    return proof
+
+
+def _is_tail(amount: int, whole: int) -> bool:
+    return 0 < amount < whole and amount % 100 == 0 and str(whole).endswith(str(amount))
+
+
+def _likely(same: list[tuple[Photo, int]]) -> tuple[int, bool]:
+    """Самая подтверждённая сумма и можно ли ей верить без вопроса."""
+    best = _proof(same).most_common(2)
+    if not best:
+        return 0, False
+    amount, count = best[0]
+    return amount, count > 1 and (len(best) == 1 or count > best[1][1])
+
+
+def _add_missing(photo: Photo, base: Photo, readings: list[Photo]) -> None:
+    """Товары на чеке пронумерованы: если номер пропущен, товар не прочитался. Не теряем его."""
+    numbers = base.numbers
+    if len(numbers) != len(photo.items) or any(a >= b for a, b in pairwise(numbers)):
+        return
+    if not numbers or numbers[-1] > len(numbers) + 3:
+        return  # номера прочитались неверно
+    items = dict(zip(numbers, photo.items, strict=True))
+    for n in range(1, numbers[-1]):
+        if n not in items:
+            seen = [r.items[r.numbers.index(n)] for r in readings if n in r.numbers]
+            seen = [i for i in seen if i.name]
+            line = max(seen, key=lambda i: i.total_tiyin > 0, default=Line(f"Товар №{n}", 0))
+            items[n] = line._replace(doubt="price")
+    photo.items = [items[n] for n in sorted(items)]
 
 
 def _costs(same: list[tuple[Photo, int]]) -> dict[int, int]:
     """Насколько сомнительна каждая сумма товара: 0 — самая подтверждённая, больше — догадка."""
-    proof = Counter()
-    for r, j in same:
-        line = r.items[j]
-        for amount, quantity in r.options[j].items():
-            if amount and quantity != 1:
-                proof[amount] += 2  # цена × количество = сумма
-            elif amount and amount == line.total_tiyin:
-                proof[amount] += 1
+    proof = _proof(same)
     best = max(proof.values(), default=0)
     guess = 4 if best > 2 else 2  # подтверждённую сумму догадкой не заменяем
     costs = {a: guess for r, j in same for a in r.options[j] if a}
@@ -445,6 +540,8 @@ def _by_remainder(readings: list[Photo], named: list[Photo], total: int, near: f
                     if amount == r.items[j].total_tiyin or quantity != 1:
                         # Цена × количество = сумма: такая строка подтверждает себя сама
                         votes[amount] += 2 if quantity != 1 else 1
+                if r.proved[j]:
+                    votes[r.proved[j]] += 3 if r.exact[j] else 1
             votes.pop(0, None)
             amount, count = votes.most_common(1)[0] if votes else (0, 0)
             # Начало числа теряется часто, а лишнее не появляется: «490» и «31 490» — это 31 490
@@ -456,9 +553,10 @@ def _by_remainder(readings: list[Photo], named: list[Photo], total: int, near: f
         for i, (amount, _) in enumerate(best):
             others = [b for j, b in enumerate(best) if j != i]
             rest = total - sum(a for a, _ in others)
-            # Все остальные цены прочитаны дважды, а конец этой совпал с остатком
+            # Все остальные цены прочитаны дважды, а конец этой совпал с остатком. Если есть ещё одна
+            # подозрительно маленькая цена, не вычисляем: две ошибки могут погасить друг друга
             if (others and rest > 0 and amount >= 10000 and str(rest).endswith(str(amount))
-                    and all(n > 1 and a for a, n in others)):
+                    and all(n > 1 and a >= _TINY for a, n in others)):
                 return base, [rest if j == i else a for j, (a, _) in enumerate(best)], i
     return None
 
@@ -678,7 +776,7 @@ def _round_zeros(value: int, count: int) -> int:
     return int(text[:len(text) - len(tail)] + re.sub(r"[689]", "0", tail))
 
 
-_NUMBERED = re.compile(r"^\W*(?:[^\W\d]{1,2}\s+)?\d{1,2}\s?[.,]\s?(?=\W{0,3}[^\W\d_]{2})")
+_NUMBERED = re.compile(r"^\W*(?:[^\W\d]{1,2}\s+)?(\d{1,2})\s?[.,]\s?(?=\W{0,3}[^\W\d_]{2})")
 
 
 def parse_text(text: str) -> Photo:
@@ -687,7 +785,8 @@ def parse_text(text: str) -> Photo:
     text = re.sub(r"(?<=[\d., ])[OОoо](?=[\d., OОoо]*(?:\s|$))(?<=[\d.,][OОoо])", "0", text)
     # Большой пробел отделяет колонку сумм
     lines = [re.sub(r"[ \t]{2,}", "\t", line.strip()) for line in text.splitlines() if line.strip()]
-    photo = Photo(happened_at=_find_date(text))
+    photo = Photo(payment=find_payment(lines))
+    photo.happened_at, photo.timed = _find_date(text)
 
     first_total = len(lines)
     totals, paid = [], []
@@ -714,18 +813,28 @@ def parse_text(text: str) -> Photo:
     placed = []
     photo.end = first_total if first_total < len(lines) else None
     numbered = sum(bool(_NUMBERED.search(line)) for line in lines[:first_total]) > 1
-    name, waiting, opened = "", False, 0
+    name, waiting, opened, printed = "", False, 0, 0
+    taxes: list[tuple[int, int]] = []  # номер товара и цена, которая следует из его налога
     for number, line in enumerate(lines[:first_total]):
         if numbered and (m := _NUMBERED.search(line)):
             if name:  # у прошлого товара цена не прочиталась
                 photo.items.append(Line(name, 0))
                 photo.options.append({0: 1.0})
+                photo.offs.append(0)
+                photo.odd.append(False)
+                photo.numbers.append(printed)
                 placed.append(opened)
-            line, name = line[m.end():], ""
+            line, name, printed = line[m.end():], "", int(m[1])
             photo.starts.append(number)
             opened = number
             waiting = True
-        elif numbered and not waiting:
+        if tax := _TAX.search(line):
+            if found := _amounts(tax[1]):
+                price = round(found[-1][2] * 112 / 12 / 100) * 100
+                if abs(found[-1][2] * 112 / 12 - price) <= 10:
+                    taxes.append((len(photo.items) - (not name), price))
+            continue
+        if numbered and not waiting:
             continue  # второе название, налог и коды уже записанного товара
         if (_NOISE.search(line) or _LONG_CODE.search(line) or _DATE.search(line)
                 or _ISO_DATE.search(line)):
@@ -736,11 +845,12 @@ def parse_text(text: str) -> Photo:
                 name = _clean(line)
             continue
         start, end, amount = amounts[-1]
-        quantity = 1.0
+        quantity, saved = 1.0, 0
         if deal := _price_and_quantity(line[:start], amount):
             price, quantity, off = deal
             product = round(price * quantity / 100) * 100 - off
             close = abs(product - amount) <= 100
+            saved = off if close else 0
             options = {amount: quantity if close else 1.0}
             if not close:
                 options[product] = quantity
@@ -759,30 +869,95 @@ def parse_text(text: str) -> Photo:
         if title and amount <= (photo.total_tiyin or MAX_TIYIN):
             photo.items.append(Line(title, amount, options[amount]))
             photo.options.append(options)
+            photo.offs.append(saved)
+            photo.odd.append(options[amount] == 1 and bool(re.search(r"\d\D{0,6}[=*×]\W*$", line[:start])))
+            photo.numbers.append(printed)
             placed.append(opened if numbered else number)
             name, waiting = "", False
     if numbered and name:
         photo.items.append(Line(name, 0))
         photo.options.append({0: 1.0})
+        photo.offs.append(0)
+        photo.odd.append(False)
+        photo.numbers.append(printed)
         placed.append(opened)
+    photo.proved, photo.exact = [0] * len(photo.items), [False] * len(photo.items)
+    for i, price in taxes:
+        if 0 <= i < len(photo.items) and price <= (photo.total_tiyin or MAX_TIYIN):
+            _check_tax(photo, i, price)
+    discount = _find_discount(lines[placed[-1] + 1 if placed else 0:])
+    photo.discount_tiyin = discount if discount < (photo.total_tiyin or MAX_TIYIN) else 0
     photo.places = placed[:100]
     if len(photo.starts) != len(photo.items) or len(photo.items) > 100:
         photo.starts = []  # номера и товары не совпали один к одному
-    photo.items, photo.options = photo.items[:100], photo.options[:100]
+    for part in ("items", "options", "offs", "numbers", "proved", "exact", "odd"):
+        setattr(photo, part, getattr(photo, part)[:100])
+    if not numbered:
+        photo.numbers = []
     return photo
 
 
-def _find_date(text: str) -> datetime | None:
-    if m := _DATE.search(text):
-        day, month, year = int(m[1]), int(m[2]), int(m[3])
-    elif m := _ISO_DATE.search(text):
-        year, month, day = int(m[1]), int(m[2]), int(m[3])
-    else:
-        return None
-    try:
-        local = datetime(year, month, day, int(m[4] or 12), int(m[5] or 0),
-                         tzinfo=ZoneInfo("Asia/Tashkent"))
-    except ValueError:
-        return None
-    moment, now = local.astimezone(UTC).replace(tzinfo=None), utcnow()
-    return moment if now - timedelta(days=3650) < moment < now + timedelta(days=1) else None
+_TAX = re.compile(r"(?:\b[qoо0][qoо0][s5]|ққс|ндс)\s*12\s*%?\W*(\d.*)", re.IGNORECASE)
+
+
+def _check_tax(photo: Photo, i: int, price: int) -> None:
+    """В чеке у каждого товара напечатан налог 12%: цена должна быть ровно в 112/12 раз больше."""
+    options = photo.options[i]
+    for amount in list(options):
+        if amount and (abs(amount - price) <= 10 or _is_tail(amount, price)):
+            options[price] = options[amount]
+            photo.proved[i], photo.exact[i] = price, abs(amount - price) <= 10
+            photo.items[i] = photo.items[i]._replace(total_tiyin=price)
+            return
+    if options == {0: 1.0}:
+        options[price] = 1.0  # цена не видна: налог только подсказывает
+
+
+_CASH = re.compile(r"наличн|\bnaqd\b(?!\W*(?:pul)?siz)", re.IGNORECASE)
+_CARD = re.compile(r"безнал|банк\w*\s*карт|bank\s*kart|plastik|пластик|uzcard|humo\b|visa\b|mastercard"
+                   r"|терминал|terminal|\bкарт(?:а|у|ы|е|ой)?\b|\bkarta(?:si|dan|lar|lari)?\b|naqdsiz", re.IGNORECASE)
+_BONUS_CARD = re.compile(r"бонус|скидочн|дисконт|клиент|bonus|sodiq|chegirma", re.IGNORECASE)
+
+
+def find_payment(lines: list[str]) -> str:
+    """Чем платили. «Наличные: 0,00» — это не наличные."""
+    ways = set()
+    for line in lines:
+        if _BONUS_CARD.search(line):
+            continue
+        empty = re.search(r"\d", line) and not _amounts(line)  # напечатан ноль
+        if "безнал" not in line.lower() and _CASH.search(line) and not empty:
+            ways.add("cash")
+        elif _CARD.search(line + " ") and not empty:
+            ways.add("card")
+    return "mixed" if len(ways) > 1 else ways.pop() if ways else ""
+
+
+def _find_discount(lines: list[str]) -> int:
+    """Скидка на весь чек: строка «Скидка: 5 000» после товаров."""
+    for line in lines:
+        m = re.search(r"(?:скидк|chegirma)\w*(?!\w*\s*карт)(.*)", line, re.IGNORECASE)
+        found = [a[2] for a in _amounts(m[1]) if a[2] >= 100 * 100] if m else []
+        if found:
+            return found[-1]
+    return 0
+
+
+def _find_date(text: str) -> tuple[datetime | None, bool]:
+    """Первая подходящая дата и видно ли время. Даты из будущего — это срок бонусов."""
+    now, only_day = utcnow(), None
+    dates = [((m[3], m[2], m[1]), m[4], m[5]) for m in _DATE.finditer(text)]
+    dates += [((m[1], m[2], m[3]), m[4], m[5]) for m in _ISO_DATE.finditer(text)]
+    for day, hour, minute in dates:
+        try:
+            local = datetime(*map(int, day), int(hour or 12), int(minute or 0),
+                             tzinfo=ZoneInfo("Asia/Tashkent"))
+        except ValueError:
+            continue
+        moment = local.astimezone(UTC).replace(tzinfo=None)
+        if not now - timedelta(days=3650) < moment < now + timedelta(days=1):
+            continue
+        if hour:
+            return moment, True
+        only_day = only_day or moment
+    return only_day, only_day is None

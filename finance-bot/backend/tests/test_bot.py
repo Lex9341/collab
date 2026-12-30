@@ -12,6 +12,7 @@ from app.bot.menu import set_all_buttons
 from app.config import settings
 from app.core.ocr import Line, Photo
 from app.core.uzum import Product
+from app.db.models import utcnow
 
 
 class FakeTelegram(BaseSession):
@@ -37,7 +38,8 @@ def test_main_scenario(sessions, monkeypatch):
 
     monkeypatch.setattr(Bot, "download", download)
     monkeypatch.setattr(handlers, "read_photo", lambda data: Photo(
-        shop="Makro", total_tiyin=400000, items=[Line("Non", 400000, 2)]))
+        shop="Makro", total_tiyin=400000, items=[Line("Non", 400000, 2)], payment="card",
+        happened_at=utcnow()))
 
     async def fetch(url):
         return Product("Non oq", 150000, url)
@@ -107,12 +109,14 @@ async def scenario(sessions):
     assert "несколько сумм" in (await send("такси 25000 обед 40000")).text
     assert "88 000 сум" in (await send("/month")).text
     photo = await send_photo()
-    assert "Non: 4 000 сум" in photo.text and "сошлась" in photo.text
-    assert "обработан" in (await press("r:50", who=2)).text  # чужой чек не записать
-    saved = await press("r:50")
-    assert "товаров: 1" in saved.text
-    uzum = saved.reply_markup.inline_keyboard[0][0].callback_data
-    assert "обработан" in (await press("r:50")).text  # второе нажатие не создаёт дубль
+    assert "Non: 2 × 2 000 сум = 4 000 сум" in photo.text and "сошлась" in photo.text
+    save = photo.reply_markup.inline_keyboard[0][0].callback_data
+    assert "обработан" in (await press(save, who=2)).text  # чужой чек не записать
+    saved = await press(save)
+    assert "Сохранено" in saved.text and "92 000 сум" in saved.text
+    uzum = saved.reply_markup.inline_keyboard[0][1].callback_data
+    assert "устарел" in (await press("r:50")).text  # кнопка из старой версии
+    assert "обработан" in (await press(save)).text  # второе нажатие не создаёт дубль
     assert "92 000 сум" in (await send("/month")).text
     link = "https://uzum.uz/uz/product/non-1?skuId=5"
     assert "Сначала" in (await send(link, who=2)).text  # без чека сравнивать не с чем

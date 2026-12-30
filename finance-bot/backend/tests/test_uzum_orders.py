@@ -213,4 +213,4 @@ async def _dialog(sessions, monkeypatch):
     assert "10.12.2026" in seen.text
     await press(button(seen, "Сохранить"))
     assert names().count("Чайник") == 1
-    assert "уже добавлен" in (await picture()).text
+    assert "уже сохранён" in (await picture()).text

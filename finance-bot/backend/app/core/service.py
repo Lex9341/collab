@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.core import photos
 from app.core.categories import CATEGORIES, INCOME, category_title, guess_category
 from app.core.money import fmt
 from app.core.receipt import ReceiptQr
@@ -23,7 +24,7 @@ from app.core.waste import find_waste
 from app.db.models import Limit, Receipt, ReceiptItem, Rule, Transaction, User, UzumPrice, utcnow
 
 SOURCES = {"manual": "Вручную", "receipt_photo": "Чек", "receipt_qr": "Чек",
-           "uzum_market": "Uzum Market"}
+           "uzum_market": "Uzum Market", "payme": "Payme"}
 VERDICTS = {"need": "Нужно", "cheaper": "Можно было дешевле", "waste": "Зря"}
 
 
@@ -42,8 +43,19 @@ def give_consent(s: Session, telegram_id: int) -> User:
 
 
 def delete_user(s: Session, user: User) -> None:
-    s.execute(delete(User).where(User.id == user.id))  # остальное удалит ON DELETE CASCADE
+    user_id = user.id
+    s.execute(delete(User).where(User.id == user_id))  # остальное удалит ON DELETE CASCADE
     s.commit()
+    photos.remove_all(user_id)
+
+
+def delete_tx(s: Session, tx: Transaction) -> None:
+    """Запись удаляется вместе с товарами и фото чека."""
+    files = list(s.scalars(select(Receipt.photo).where(Receipt.transaction_id == tx.id)))
+    s.delete(tx)
+    s.commit()
+    for name in files:
+        photos.remove(name)
 
 
 class DuplicateReceipt(ValueError):
@@ -102,35 +114,48 @@ def category_for(s: Session, user: User, merchant: str) -> str:
         Rule.user_id == user.id, Rule.merchant == merchant.lower())) or guess_category(merchant)
 
 
+def pick_category(s: Session, user: User, merchant: str, names: list[str]) -> str:
+    """Если название места ничего не говорит, смотрим на товары."""
+    category = category_for(s, user, merchant)
+    return guess_category(" ".join(names)) if category == "other" and names else category
+
+
 def add_expense(s: Session, user: User, merchant: str, amount_tiyin: int,
                 category: str | None = None, qr: ReceiptQr | None = None,
-                items: list[tuple[str, int, float]] = (),
+                items: list[tuple] = (),
                 happened_at: datetime | None = None,
-                direction: str = "expense") -> Transaction:
+                direction: str = "expense", receipt: dict | None = None) -> Transaction:
+    """items: название, сумма, количество, скидка. receipt: остальное с чека (фото, оплата…)."""
     if direction == "income":
         category = INCOME
     if not category:
-        category = category_for(s, user, merchant)
-        if category == "other" and items:
-            category = guess_category(" ".join(name for name, *_ in items))
+        category = pick_category(s, user, merchant, [name for name, *_ in items])
     tx = Transaction(user_id=user.id, merchant=merchant, amount_tiyin=amount_tiyin,
-                     category=category, direction=direction, source=tx_source(qr, items))
-    happened_at = (qr and qr.happened_at) or happened_at
+                     category=category, direction=direction,
+                     source="receipt_photo" if receipt and receipt.get("photo") else tx_source(qr, items))
+    happened_at = happened_at if receipt else (qr and qr.happened_at) or happened_at
     if happened_at:
         tx.happened_at = happened_at
     s.add(tx)
     try:
         s.flush()
-        if qr:
-            s.add(Receipt(user_id=user.id, transaction_id=tx.id, fiscal_key=qr.fiscal_key,
-                          url=qr.url))
-        s.add_all(ReceiptItem(transaction_id=tx.id, name=name, total_tiyin=amount,
-                                quantity=quantity) for name, amount, quantity in items)
+        if qr or receipt:
+            s.add(Receipt(user_id=user.id, transaction_id=tx.id, fiscal_key=qr and qr.fiscal_key,
+                          url=qr and qr.url, **(receipt or {"timed": bool(qr.happened_at)})))
+        add_items(s, tx, items)
         s.commit()
     except IntegrityError:
         s.rollback()
         raise DuplicateReceipt from None
     return tx
+
+
+def add_items(s: Session, tx: Transaction, items: list[tuple]) -> None:
+    for item in items:  # по одному, чтобы порядок остался как на чеке
+        name, amount, quantity, discount = (*item, 0)[:4]
+        s.add(ReceiptItem(transaction_id=tx.id, name=name, total_tiyin=amount, quantity=quantity,
+                          discount_tiyin=discount))
+        s.flush()
 
 
 def items_by_tx(s: Session, user: User, txs: list[Transaction],
@@ -184,13 +209,13 @@ def compare_items(s: Session, user: User, items: list[ReceiptItem]) -> list[dict
     result = []
     for item in items:
         name = item.name.lower()
-        price = exact.get(name) or max(
+        price = None if not item.total_tiyin else exact.get(name) or max(
             (p for p in prices if same_product(p.name, name)),
             key=lambda p: similar(p.name, name), default=None)
         unit = round(item.total_tiyin / (item.quantity or 1))
         result.append({
             "id": item.id, "name": item.name, "total_tiyin": item.total_tiyin,
-            "quantity": item.quantity, "unit_tiyin": unit, "search_url": search_url(item.name),
+            "quantity": item.quantity, "discount_tiyin": item.discount_tiyin, "unit_tiyin": unit, "search_url": search_url(item.name),
             "uzum": price and {
                 "title": price.title, "url": price.url, "price_tiyin": price.price_tiyin,
                 "checked_at": price.checked_at.replace(tzinfo=UTC)

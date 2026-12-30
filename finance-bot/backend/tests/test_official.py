@@ -71,7 +71,8 @@ def test_pdf_is_the_same_receipt_as_qr(client):  # noqa: F811
     qr = LINK + "&s=777000111222"
     seen = client.post("/api/receipts/check", json={"qr": qr}, headers=h).json()
     pdf = client.post("/api/receipts/photo", content=make_pdf(), headers=h).json()
-    assert seen["number"] == pdf["number"] == "4821" and pdf["matches"]
+    assert seen["number"] == pdf["number"] == "4821" and pdf["payment"] == "card"
+    assert pdf["discount_tiyin"] == 150000 and not pdf["doubts"]
     body = {"merchant": pdf["shop"], "amount_tiyin": pdf["total_tiyin"], "qr": qr, "items": pdf["items"]}
     assert client.post("/api/transactions", json=body, headers=h).status_code == 201
     assert client.post("/api/receipts/photo", content=make_pdf(), headers=h).status_code == 409

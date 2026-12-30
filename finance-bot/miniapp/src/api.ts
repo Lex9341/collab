@@ -3,6 +3,7 @@ export type Item = {
   name: string;
   total_tiyin: number;
   quantity: number;
+  discount_tiyin?: number;
   /** Есть только у сохранённых покупок. */
   unit_tiyin?: number;
   search_url?: string;
@@ -49,19 +50,57 @@ export type Month = {
   before_income_tiyin: number;
   before_expense_tiyin: number;
   enough_history: boolean;
+  /** Сколько можно потратить сегодня. null, если нет лимита на весь месяц. */
+  budget: { limit_tiyin: number; left_tiyin: number; days_left: number; norm_tiyin: number; today_tiyin: number; can_tiyin: number } | null;
+  /** Когда сделана последняя копия базы. */
+  copied_at: string | null;
+  goal: { title: string; goal_tiyin: number; saved_tiyin: number | null; percent: number; left_tiyin: number } | null;
 };
 
+export type Period = "day" | "week" | "month";
+export type Report = {
+  start: string;
+  end: string;
+  before_start: string;
+  before_end: string;
+  income_tiyin: number;
+  expense_tiyin: number;
+  balance_tiyin: number | null;
+  before_income_tiyin: number;
+  before_expense_tiyin: number;
+  has_before: boolean;
+  categories: { code: string; title: string; amount_tiyin: number; previous_tiyin: number }[];
+  empty: boolean;
+  tips: string[];
+};
+
+export type ReceiptItem = {
+  name: string;
+  /** За всё количество, скидка вычтена. 0: цены не видно. */
+  total_tiyin: number;
+  quantity: number;
+  discount_tiyin: number;
+  doubt: "" | "price" | "quantity" | "computed";
+};
+/** Чек целиком: прочитанный, но не сохранённый (draft), или сохранённый (id). */
 export type Receipt = {
+  shop: string;
+  total_tiyin: number;
+  discount_tiyin: number;
+  payment: "" | "card" | "cash" | "mixed";
+  happened_at: string | null;
+  /** false: на чеке виден только день. */
+  timed: boolean;
+  category: string;
+  items: ReceiptItem[];
+  /** Прочитано неуверенно: shop, day, total, discount. */
+  doubts: string[];
   qr: string | null;
   url: string | null;
-  number?: string | null;
-  happened_at: string | null;
-  shop?: string;
-  total_tiyin?: number | null;
-  items?: Item[];
-  matches?: boolean;
-  /** Товар, цену которого бот вычислил из итога. */
-  guessed?: string;
+  number: string | null;
+  draft?: number;
+  id?: number;
+  photo?: string | null;
 };
 
 /** То, что прочиталось со скриншота Uzum. */
@@ -83,6 +122,20 @@ export type UzumRead = {
   hidden: string[];
   cut: number;
   receipt: { day: string; totals: number[]; qr: string | null } | null;
+};
+
+export type Payment = {
+  name: string;
+  /** 0: сумма не прочиталась. */
+  amount_tiyin: number;
+  direction: "expense" | "income" | null;
+  /** Местное время без пояса, например 2026-12-29T13:55:00. */
+  at: string | null;
+  timed: boolean;
+  kind: string;
+  /** Почему нельзя записать без вопроса. Пусто, если можно. */
+  ask: string;
+  old: string | null;
 };
 
 type TelegramApp = {
@@ -131,10 +184,17 @@ export async function api<T = void>(method: string, path: string, body?: unknown
   return response.status === 204 ? (undefined as T) : response.json();
 }
 
+/** Фото чека: сервер отдаёт его только хозяину, поэтому обычная ссылка не подойдёт. */
+export async function loadPhoto(path: string): Promise<Blob> {
+  const response = await fetch("/api" + path, { headers: { Authorization: "tma " + (tg?.initData ?? "") } }).catch(() => null);
+  if (!response?.ok) throw new ApiError(response?.status ?? 0, response?.status === 404 ? "Фото к этому чеку нет" : "Фото не загрузилось");
+  return response.blob();
+}
+
 /** Вопрос перед изменением или удалением. */
 export const ask = (text: string) =>
   new Promise<boolean>((done) =>
-    tg?.isVersionAtLeast("6.2") ? tg.showConfirm(text, done) : done(window.confirm(text)),
+    tg?.isVersionAtLeast("6.2") ? tg.showConfirm(text.slice(0, 250), done) : done(window.confirm(text)),
   );
 
 export const money = (tiyin: number) =>

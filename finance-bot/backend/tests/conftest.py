@@ -25,8 +25,10 @@ def sign(telegram_id: int, age: int = 0, token: str = TOKEN) -> str:
 
 
 @pytest.fixture
-def sessions(monkeypatch):
+def sessions(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "bot_token", TOKEN)
+    monkeypatch.setattr(settings, "photos_dir", tmp_path / "photos")
+    monkeypatch.setattr(settings, "copies_dir", tmp_path / "copies")
     maker = make_sessions("sqlite://", poolclass=StaticPool,
                           connect_args={"check_same_thread": False})
     Base.metadata.create_all(maker.kw["bind"])

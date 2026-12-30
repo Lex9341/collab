@@ -1,8 +1,11 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { api, ApiError, ask, groupDigits, type Item, money, type Month, type Receipt, shrink, tg, toTiyin, type Tx, type Verdict } from "./api";
 import { Home } from "./Home";
+import { Reports } from "./Reports";
+import { PaymeSheet } from "./Payme";
+import { Receipts, ReceiptSheet } from "./Receipt";
 import { UzumSheet } from "./Uzum";
-import { Icon, type IconName, Row, titleOf } from "./ui";
+import { Icon, type IconName, Mark, Row, titleOf } from "./ui";
 
 const TABS = ["Главная", "Операции", "Анализ", "Лишнее", "Настройки"] as const;
 type Tab = (typeof TABS)[number];
@@ -18,7 +21,9 @@ export default function App() {
   const [offset, setOffset] = useState(0);
   const [data, setData] = useState<Month | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
-  const [adding, setAdding] = useState<Receipt | "manual" | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const [history, setHistory] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -43,12 +48,13 @@ export default function App() {
   };
 
   const [uzum, setUzum] = useState(false);
+  const [payme, setPayme] = useState(false);
   const [reading, setReading] = useState(false);
   const photo = async (file: File) => {
     setError(null);
     setReading(true);
     try {
-      setAdding(await api<Receipt>("POST", "/receipts/photo", await shrink(file)));
+      setReceipt(await api<Receipt>("POST", "/receipts/photo", await shrink(file)));
     } catch (e) {
       setError(e as ApiError);
     } finally {
@@ -61,8 +67,8 @@ export default function App() {
     if (!tg || !/android|ios/.test(tg.platform) || !tg.isVersionAtLeast("6.4"))
       return setError(new ApiError(0, "Сканер работает в Telegram на телефоне."));
     tg.showScanQrPopup({ text: "Наведите камеру на QR кассового чека" }, (qr) => {
-      api<Omit<Receipt, "qr">>("POST", "/receipts/check", { qr })
-        .then((r) => setAdding({ ...r, qr }))
+      api<Receipt>("POST", "/receipts/check", { qr })
+        .then(setReceipt)
         .catch(setError);
       return true;
     });
@@ -112,27 +118,44 @@ export default function App() {
             {months}
           </section>
         ) : (
-          tab !== "Настройки" && months
+          tab !== "Настройки" && tab !== "Анализ" && !(tab === "Операции" && history) && months
         )}
         {error && (
           <p className="error" role="alert">
             {error.message}
           </p>
         )}
-        {tab === "Главная" && <Home data={data} reading={reading} onPhoto={photo} onScan={scan} onUzum={() => setUzum(true)} onAdd={() => setAdding("manual")} onTab={setTab} />}
-        {tab === "Операции" && <Operations data={data} act={act} />}
-        {tab === "Анализ" && <Analysis data={data} />}
+        {tab === "Главная" && <Home data={data} reading={reading} onPhoto={photo} onScan={scan} onUzum={() => setUzum(true)} onPayme={() => setPayme(true)} onAdd={() => setAdding(true)} onTab={setTab} />}
+        {tab === "Операции" && (
+          <div className="pair">
+            <button aria-pressed={!history} onClick={() => setHistory(false)}>Все записи</button>
+            <button aria-pressed={history} onClick={() => setHistory(true)}>Чеки</button>
+          </div>
+        )}
+        {tab === "Операции" && !history && <Operations data={data} act={act} onReceipt={(id) => api<Receipt>("GET", `/receipts/${id}`).then(setReceipt).catch(setError)} />}
+        {tab === "Операции" && history && <Receipts version={data} onOpen={setReceipt} />}
+        {tab === "Анализ" && <Reports />}
         {tab === "Лишнее" && <Waste data={data} />}
         {tab === "Настройки" && <Settings data={data} act={act} />}
       </main>
       <nav>
         {TABS.map((name) => (
-          <button key={name} aria-current={tab === name ? "page" : undefined} onClick={() => setTab(name)}>
+          <button key={name} aria-current={tab === name ? "page" : undefined} onClick={() => { setTab(name); setError(null); }}>
             <Icon name={TAB_ICONS[name]} />
             {name}
           </button>
         ))}
       </nav>
+      {payme && (
+        <PaymeSheet
+          onClose={() => setPayme(false)}
+          onSaved={async () => {
+            setPayme(false);
+            setOffset(0);
+            await load();
+          }}
+        />
+      )}
       {uzum && (
         <UzumSheet
           onClose={() => setUzum(false)}
@@ -143,12 +166,11 @@ export default function App() {
           }}
         />
       )}
+      {receipt && <ReceiptSheet data={data} receipt={receipt} onClose={() => setReceipt(null)} onChanged={load} />}
       {adding && (
         <AddExpense
           data={data}
-          receipt={adding === "manual" ? null : adding}
-          onClose={() => setAdding(null)}
-          onFile={async (file) => api<Receipt>("POST", "/receipts/photo", await shrink(file))}
+          onClose={() => setAdding(false)}
           onSave={async (body) => {
             const saved = await act(
               api("POST", "/transactions", body).catch(async (e: ApiError) => {
@@ -158,7 +180,7 @@ export default function App() {
                 return api("POST", "/transactions", { ...body, repeat_ok: true });
               }),
             );
-            setAdding(null);
+            setAdding(false);
             if (saved) setOffset(0);
           }}
         />
@@ -174,8 +196,8 @@ function Consent({ onAgree }: { onAgree: () => void }) {
     <main className="center">
       <h1>Мои расходы</h1>
       <p>
-        Приложение сохранит ваш Telegram ID, доходы и траты, которые вы запишете. Больше ничего. Удалить всё
-        можно в настройках.
+        Приложение сохранит ваш Telegram ID, доходы и траты, которые вы запишете, и фото чеков, которые вы
+        пришлёте. Больше ничего. Удалить всё можно в настройках.
       </p>
       <button className="primary" onClick={onAgree}>
         Согласен
@@ -184,7 +206,7 @@ function Consent({ onAgree }: { onAgree: () => void }) {
   );
 }
 
-function Operations({ data, act }: { data: Month; act: Act }) {
+function Operations({ data, act, onReceipt }: { data: Month; act: Act; onReceipt: (id: number) => void }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState<number | null>(null);
   const list = data.transactions.filter((t) =>
@@ -198,7 +220,7 @@ function Operations({ data, act }: { data: Month; act: Act }) {
       {list.map((t) => (
         <section key={t.id}>
           <button className="item" aria-expanded={open === t.id} onClick={() => setOpen(open === t.id ? null : t.id)}>
-            <Row left={<>{t.merchant}{t.source === "uzum_market" && <em className="uzum-mark">Uzum</em>}</>} right={(t.direction === "income" ? "+" : "") + money(t.amount_tiyin)} />
+            <Row left={<>{t.merchant}<Mark source={t.source} /></>} right={(t.direction === "income" ? "+" : "") + money(t.amount_tiyin)} />
             <small>
               {new Date(t.happened_at).toLocaleDateString("ru-RU", { day: "numeric", month: "short" })}
               {" · "}
@@ -211,6 +233,7 @@ function Operations({ data, act }: { data: Month; act: Act }) {
           {open === t.id && (
             <div className="edit">
               <Items items={t.items} />
+              {t.source.startsWith("receipt_") && <button onClick={() => onReceipt(t.id)}>Открыть чек: фото и правка</button>}
               {t.source !== "uzum_market" && t.items.some((i) => !i.uzum) && (
                 <p className="hint">Нашли такой же товар на Uzum? Отправьте ссылку боту, он сравнит цену.</p>
               )}
@@ -243,7 +266,7 @@ function Operations({ data, act }: { data: Month; act: Act }) {
   );
 }
 
-function Items({ items, onRemove }: { items: Item[]; onRemove?: (index: number) => void }) {
+function Items({ items }: { items: Item[] }) {
   if (!items.length) return null;
   return (
     <ul className="items">
@@ -254,17 +277,13 @@ function Items({ items, onRemove }: { items: Item[]; onRemove?: (index: number) 
             {item.quantity !== 1 && (
               <small>
                 {" "}
-                {item.quantity.toLocaleString("ru-RU")} × {money(Math.round(item.total_tiyin / item.quantity))}
+                {item.quantity.toLocaleString("ru-RU")} × {money(Math.round((item.total_tiyin + (item.discount_tiyin ?? 0)) / item.quantity))}
               </small>
             )}
+            {!!item.discount_tiyin && <small> скидка {money(item.discount_tiyin)}</small>}
             {item.search_url && <UzumPrice item={item} />}
           </span>
-          <b>{money(item.total_tiyin)}</b>
-          {onRemove && (
-            <button type="button" aria-label={`Убрать: ${item.name}`} onClick={() => onRemove(index)}>
-              ×
-            </button>
-          )}
+          <b>{item.total_tiyin ? money(item.total_tiyin) : "цена не указана"}</b>
         </li>
       ))}
     </ul>
@@ -297,30 +316,6 @@ function CategorySelect(props: { data: Month; value: string; onChange: (code: st
   );
 }
 
-function Analysis({ data }: { data: Month }) {
-  if (!data.categories.length) return <p className="hint">В этом месяце трат нет.</p>;
-  const max = data.categories[0].amount_tiyin;
-  return (
-    <>
-      <section>
-        <Row left="Этот месяц" right={money(data.total_tiyin)} />
-        <Row left="Прошлый месяц" right={money(data.previous_tiyin)} />
-      </section>
-      <section>
-        {data.categories.map((c) => (
-          <div key={c.code} className="category">
-            <Row left={c.title} right={money(c.amount_tiyin)} />
-            <div className="bar">
-              <i style={{ width: `${(c.amount_tiyin / max) * 100}%` }} />
-            </div>
-            <small>Прошлый месяц: {money(c.previous_tiyin)}</small>
-          </div>
-        ))}
-      </section>
-    </>
-  );
-}
-
 function Waste({ data }: { data: Month }) {
   return (
     <>
@@ -346,8 +341,14 @@ function Settings({ data, act }: { data: Month; act: Act }) {
     e.preventDefault();
     if (await act(api("PUT", "/limits", { category, amount_tiyin: toTiyin(amount) }))) setAmount("");
   };
+  const [title, setTitle] = useState(data.goal?.title ?? "");
+  const [target, setTarget] = useState(data.goal ? groupDigits(String(Math.round(data.goal.goal_tiyin / 100))) : "");
+  const saveGoal = async (e: FormEvent) => {
+    e.preventDefault();
+    await act(api("PUT", "/goal", { title, amount_tiyin: toTiyin(target) }));
+  };
   const remove = async () => {
-    if (await ask("Удалить все доходы, траты, лимиты и настройки? Вернуть их не получится.")) await act(api("DELETE", "/me"));
+    if (await ask("Удалить все доходы, траты, чеки с фото, лимиты, цель и настройки? Вернуть их не получится. Из ежедневных копий они исчезнут через 30 дней.")) await act(api("DELETE", "/me"));
   };
   return (
     <>
@@ -375,7 +376,32 @@ function Settings({ data, act }: { data: Month; act: Act }) {
         </form>
       </section>
       <section>
+        <h2>Цель накоплений</h2>
+        {data.goal && (
+          <div className="row">
+            <span>{data.goal.title}: {money(data.goal.goal_tiyin)}</span>
+            <button className="link" onClick={async () => {
+              if ((await ask(`Убрать цель «${data.goal!.title}»?`)) && (await act(api("PUT", "/goal", { title: "", amount_tiyin: 0 })))) {
+                setTitle("");
+                setTarget("");
+              }
+            }}>
+              Убрать
+            </button>
+          </div>
+        )}
+        <form onSubmit={saveGoal}>
+          <input placeholder="На что, например ноутбук" aria-label="На что копите" maxLength={100} value={title} onChange={(e) => setTitle(e.target.value)} />
+          <input inputMode="numeric" placeholder="Сумма, сум" aria-label="Сумма цели" value={target} onChange={(e) => setTarget(groupDigits(e.target.value))} />
+          <button className="primary" disabled={!toTiyin(target) || !title.trim()}>{data.goal ? "Изменить цель" : "Поставить цель"}</button>
+        </form>
+      </section>
+      <section>
         <h2>Мои данные</h2>
+        <p>
+          Копия базы и фото чеков делается каждый день.{" "}
+          {data.copied_at ? `Последняя: ${new Date(data.copied_at).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}.` : "Готовой копии пока нет."}
+        </p>
         <p>Скачать траты в CSV: отправьте боту команду /export.</p>
         <button className="danger" onClick={remove}>
           Удалить все данные
@@ -389,129 +415,46 @@ function Settings({ data, act }: { data: Month; act: Act }) {
 const dayOf = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
-function AddExpense(props: { data: Month; receipt: Receipt | null; onClose: () => void; onFile: (file: File) => Promise<Receipt>; onSave: (body: object) => Promise<void> }) {
-  // Скачанный с сайта чек дополняет то, что дал QR
-  const [file, setFile] = useState<Receipt | null>(null);
-  const [fileError, setFileError] = useState("");
-  const receipt = file ? { ...file, ...props.receipt, shop: file.shop, total_tiyin: file.total_tiyin, items: file.items, guessed: file.guessed } : props.receipt;
-  const [merchant, setMerchant] = useState(receipt?.shop ?? "");
-  const [amount, setAmount] = useState(
-    receipt?.total_tiyin ? groupDigits(String(Math.round(receipt.total_tiyin / 100))) : "",
-  );
-  const [items, setItems] = useState(receipt?.items ?? []);
-  const sum = items.reduce((total, item) => total + item.total_tiyin, 0);
-  // Копейки с чека сохраняем, если человек не менял сумму
-  const read = receipt?.total_tiyin ?? 0;
-  const tiyin = toTiyin(amount) === Math.round(read / 100) * 100 && read ? read : toTiyin(amount);
+function AddExpense(props: { data: Month; onClose: () => void; onSave: (body: object) => Promise<void> }) {
+  const [merchant, setMerchant] = useState("");
+  const [amount, setAmount] = useState("");
   const [category, setCategory] = useState("");
   const [income, setIncome] = useState(false);
   const today = dayOf(new Date());
-  const readDay = receipt?.happened_at ? dayOf(new Date(receipt.happened_at)) : today;
-  const [day, setDay] = useState(readDay);
-  // День не меняли: оставляем точное время. Другой день: время неизвестно, ставим полдень
-  const happened = day === readDay ? (receipt?.happened_at ?? null) : day === today ? null : new Date(`${day}T12:00`).toISOString();
+  const [day, setDay] = useState(today);
   const [busy, setBusy] = useState(false);
-  const load = async (picked: File) => {
-    setBusy(true);
-    setFileError("");
-    try {
-      const read = await props.onFile(picked);
-      if (props.receipt?.number && read.number && read.number !== props.receipt.number)
-        throw new ApiError(0, `Это другой чек: №${read.number}, а вы сканировали №${props.receipt.number}.`);
-      setFile(read);
-      setItems(read.items ?? []);
-      setMerchant(merchant || read.shop || "");
-      if (read.total_tiyin) setAmount(groupDigits(String(Math.round(read.total_tiyin / 100))));
-    } catch (e) {
-      setFileError((e as ApiError).message);
-    } finally {
-      setBusy(false);
-    }
-  };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     await props.onSave({
       merchant,
-      amount_tiyin: tiyin,
+      amount_tiyin: toTiyin(amount),
       direction: income ? "income" : "expense",
       category: income ? null : category || null,
-      qr: receipt?.qr,
-      happened_at: happened,
-      items,
+      // Другой день: время неизвестно, ставим полдень
+      happened_at: day === today ? null : new Date(`${day}T12:00`).toISOString(),
     });
   };
   return (
     <div className="overlay" onClick={props.onClose}>
       <form className="sheet" role="dialog" aria-label="Новая запись" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
-        <h2>{receipt ? "Проверьте чек" : "Новая запись"}</h2>
-        {!receipt && (
-          <div className="choices">
-            <button type="button" aria-pressed={!income} onClick={() => setIncome(false)}>Расход</button>
-            <button type="button" aria-pressed={income} onClick={() => setIncome(true)}>Доход</button>
-          </div>
-        )}
-        {receipt && (
-          <>
-            <p>
-              {receipt.happened_at &&
-                `Покупка ${new Date(receipt.happened_at).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}. `}
-              {receipt.number && `Чек №${receipt.number}.`}
-            </p>
-            {!items.length && receipt.url && (
-              <div className="tip steps">
-                <p>В самом QR нет суммы и товаров. Чтобы они заполнились сами:</p>
-                <ol>
-                  <li>Откройте чек и нажмите вверху значок «скачать».</li>
-                  <li>Вернитесь сюда и выберите скачанный PDF.</li>
-                </ol>
-                <div className="pair">
-                  <button type="button" onClick={() => tg?.openLink(receipt.url!)}>1. Открыть чек</button>
-                  <label className="photo second" aria-disabled={busy}>
-                    <span>{busy ? "Читаю…" : "2. Выбрать PDF"}</span>
-                    <input type="file" accept="application/pdf,image/*" disabled={busy} onChange={(e) => {
-                      const picked = e.target.files?.[0];
-                      e.target.value = "";
-                      if (picked) void load(picked);
-                    }} />
-                  </label>
-                </div>
-                <p className="hint">Или просто введите сумму ниже.</p>
-              </div>
-            )}
-            {fileError && <p className="error" role="alert">{fileError}</p>}
-            <Items items={items} onRemove={(index) => setItems(items.filter((_, i) => i !== index))} />
-            {items.length > 0 && (
-              <p className={sum === tiyin ? "hint" : "error"}>
-                {sum === tiyin
-                  ? "Сумма товаров сошлась с итогом."
-                  : `Товаров на ${money(sum)}, это не равно итогу. Проверьте сумму по чеку.`}
-              </p>
-            )}
-            {receipt.guessed && (
-              <p className="error">Цена «{receipt.guessed}» прочиталась не полностью, она вычислена по итогу. Проверьте её.</p>
-            )}
-            {receipt.url && items.length > 0 && (
-              <button type="button" className="link" onClick={() => tg?.openLink(receipt.url!)}>
-                Посмотреть чек на сайте налоговой
-              </button>
-            )}
-          </>
-        )}
-        <input autoFocus={!tiyin && !receipt} inputMode="numeric" placeholder="Сумма, сум" aria-label="Сумма" value={amount} onChange={(e) => setAmount(groupDigits(e.target.value))} />
+        <h2>Новая запись</h2>
+        <div className="choices">
+          <button type="button" aria-pressed={!income} onClick={() => setIncome(false)}>Расход</button>
+          <button type="button" aria-pressed={income} onClick={() => setIncome(true)}>Доход</button>
+        </div>
+        <input autoFocus inputMode="numeric" placeholder="Сумма, сум" aria-label="Сумма" value={amount} onChange={(e) => setAmount(groupDigits(e.target.value))} />
         <input placeholder={income ? "Откуда, например зарплата" : "На что, например такси"} aria-label={income ? "Откуда" : "На что"} maxLength={200} value={merchant} onChange={(e) => setMerchant(e.target.value)} />
-        {!receipt && !income && /зарплат|стипенди|доход|oylik|maosh/i.test(merchant) && (
+        {!income && /зарплат|стипенди|доход|oylik|maosh/i.test(merchant) && (
           <p className="tip">
             Похоже на доход, а выбран расход.{" "}
             <button type="button" className="link" onClick={() => setIncome(true)}>Это доход</button>
           </p>
         )}
-        {!receipt?.qr && (
-          <label className="row">
-            Дата
-            <input type="date" required max={today} value={day} onChange={(e) => setDay(e.target.value)} />
-          </label>
-        )}
+        <label className="row">
+          Дата
+          <input type="date" required max={today} value={day} onChange={(e) => setDay(e.target.value)} />
+        </label>
         {!income && <CategorySelect data={props.data} value={category} onChange={setCategory} first={["", "Категория: автоматически"]} />}
         <button className="primary" disabled={busy || !day || !toTiyin(amount) || !merchant.trim()}>
           Сохранить

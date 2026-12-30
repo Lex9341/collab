@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from app.api.routes import router as api_router
+from app.backup import keep_copies
 from app.bot.handlers import COMMANDS, make_router
 from app.bot.menu import set_all_buttons
 from app.config import ROOT, settings
@@ -62,6 +63,7 @@ def bot_stopped(task: asyncio.Task) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.sessions = make_sessions(settings.database_url)
+    copies = asyncio.create_task(keep_copies())
     task = None
     if settings.bot_token:
         task = asyncio.create_task(keep_bot(app.state.sessions))
@@ -69,6 +71,7 @@ async def lifespan(app: FastAPI):
     else:
         log.warning("BOT_TOKEN пустой: бот не запущен, приложение никого не пустит")
     yield
+    copies.cancel()
     if task:
         task.cancel()
         with suppress(asyncio.CancelledError, Exception):

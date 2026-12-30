@@ -1,6 +1,6 @@
 import { type PointerEvent, type ReactNode, useState } from "react";
 import { money, type Month, shortMoney } from "./api";
-import { Bar, Icon, type IconName, titleOf } from "./ui";
+import { Bar, Icon, type IconName, Mark, titleOf } from "./ui";
 
 const EMPTY = "Пока нет данных";
 /** Цвет закреплён за категорией и не зависит от места в списке. */
@@ -13,13 +13,14 @@ const EMOJI: Record<string, string> = {
 };
 type Day = Month["days"][number];
 
-export function Home({ data, reading, onPhoto, onAdd, onScan, onUzum, onTab }: {
+export function Home({ data, reading, onPhoto, onAdd, onScan, onUzum, onPayme, onTab }: {
   data: Month;
   reading: boolean;
   onPhoto: (file: File) => void;
   onAdd: () => void;
   onScan: () => void;
   onUzum: () => void;
+  onPayme: () => void;
   onTab: (tab: "Операции" | "Настройки") => void;
 }) {
   const days = running(data.days);
@@ -38,6 +39,15 @@ export function Home({ data, reading, onPhoto, onAdd, onScan, onUzum, onTab }: {
       <Stat tone="violet" icon="cup" title="Накопления" value={data.saved_tiyin}>
         <small>{data.saved_tiyin === null ? "Запишите доход, и я посчитаю" : "Доходы минус расходы за всё время"}</small>
       </Stat>
+
+      {data.budget ? <Today budget={data.budget} /> : (
+        <section>
+          <h2><Icon name="target" /> Можно потратить сегодня</h2>
+          <p className="hint">Задайте лимит на месяц, и я посчитаю.</p>
+          <button className="link flat" onClick={() => onTab("Настройки")}>Задать лимит</button>
+        </section>
+      )}
+      <Goal goal={data.goal} onSettings={() => onTab("Настройки")} />
 
       <button className="primary scan" onClick={onScan} disabled={reading}>
         <Icon name="qr" />
@@ -59,7 +69,13 @@ export function Home({ data, reading, onPhoto, onAdd, onScan, onUzum, onTab }: {
       </label>
         <button onClick={onAdd}><Icon name="plus" /> Вручную</button>
       </div>
-      <button className="uzum-open" onClick={onUzum}><Icon name="bag" /> Загрузить скриншот Uzum</button>
+      <section className="shots">
+        <small>Загрузить скриншот</small>
+        <div className="pair">
+          <button className="uzum-open" onClick={onUzum}><Icon name="bag" /> Uzum</button>
+          <button className="uzum-open payme" onClick={onPayme}><Icon name="wallet" /> Payme</button>
+        </div>
+      </section>
 
       <section>
         <h2><Icon name="chart" /> График за месяц</h2>
@@ -82,7 +98,7 @@ export function Home({ data, reading, onPhoto, onAdd, onScan, onUzum, onTab }: {
               <i aria-hidden="true">{EMOJI[t.category]}</i>
               <span>
                 {t.merchant}
-                {t.source === "uzum_market" && <em className="uzum-mark">Uzum</em>}
+                <Mark source={t.source} />
                 <small>{dayName(t.happened_at)} · {titleOf(data, t)}</small>
               </span>
               <b className={t.direction === "income" ? "plus" : "minus"}>
@@ -242,6 +258,53 @@ function Donut({ data }: { data: Month }) {
         })}
       </ul>
     </div>
+  );
+}
+
+/** Остаток месячного лимита, разделённый на оставшиеся дни. */
+function Today({ budget: b }: { budget: NonNullable<Month["budget"]> }) {
+  const over = b.left_tiyin < 0 || b.can_tiyin < 0;
+  return (
+    <section className={over ? "today over" : "today"}>
+      <h2><Icon name="target" /> Можно потратить сегодня</h2>
+      <strong>{money(over ? 0 : b.can_tiyin)}</strong>
+      {b.norm_tiyin > 0 && <Bar percent={(b.today_tiyin / b.norm_tiyin) * 100} />}
+      <div className="row">
+        <span>{money(b.today_tiyin)}<small>Потрачено сегодня</small></span>
+        <span className="end">{money(b.norm_tiyin)}<small>Норма на день</small></span>
+      </div>
+      <p className={over ? "tip error" : "tip"}>
+        {b.left_tiyin < 0
+          ? `Лимит на месяц превышен на ${money(-b.left_tiyin)}`
+          : over
+            ? `Сегодня потрачено на ${money(-b.can_tiyin)} больше нормы`
+            : `До конца месяца ${money(b.left_tiyin)}, дней: ${b.days_left}`}
+      </p>
+    </section>
+  );
+}
+
+function Goal({ goal, onSettings }: { goal: Month["goal"]; onSettings: () => void }) {
+  return (
+    <section>
+      <div className="row">
+        <h2><Icon name="cup" /> {goal ? goal.title : "Цель накоплений"}</h2>
+        <button className="link" onClick={onSettings}>{goal ? "Изменить" : "Задать"}</button>
+      </div>
+      {!goal && <p className="hint">Например, ноутбук за 5 000 000 сум.</p>}
+      {goal && (
+        <div className="goal">
+          <div className="bar" role="progressbar" aria-label="Накоплено" aria-valuenow={goal.percent}><i style={{ width: `${goal.percent}%` }} /></div>
+          <div className="row">
+            <span>{goal.saved_tiyin === null ? EMPTY : money(goal.saved_tiyin)}<small>Накоплено, {goal.percent}%</small></span>
+            <span className="end">{money(goal.goal_tiyin)}<small>Цель</small></span>
+          </div>
+          <p className="tip">
+            {goal.saved_tiyin === null ? "Запишите доход, и я посчитаю накопления." : goal.left_tiyin ? `Не хватает ${money(goal.left_tiyin)}` : "Цель достигнута!"}
+          </p>
+        </div>
+      )}
+    </section>
   );
 }
 

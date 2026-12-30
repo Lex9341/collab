@@ -19,6 +19,13 @@ export function Row({ left, right }: { left: ReactNode; right: ReactNode }) {
   );
 }
 
+/** Откуда пришла запись. */
+export function Mark({ source }: { source: string }) {
+  if (source === "uzum_market") return <em className="uzum-mark">Uzum</em>;
+  if (source === "payme") return <em className="uzum-mark payme">Payme</em>;
+  return null;
+}
+
 export const titleOf = (data: Month, t: Tx) => (t.direction === "income" ? "Доход" : data.all_categories[t.category]);
 
 /** Простые линейные значки, 24×24. */
@@ -35,6 +42,7 @@ const ICONS = {
   target: "M12 3a9 9 0 100 18 9 9 0 000-18M12 8a4 4 0 100 8 4 4 0 000-8M12 12h.01",
   camera: "M4 8h4l2-3h4l2 3h4v11H4zM12 10a3.5 3.5 0 100 7 3.5 3.5 0 000-7",
   qr: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2M20 14v6h-6",
+  check: "M5 12.5l4.5 4.5L19 7.5",
   plus: "M12 5v14M5 12h14",
   bag: "M5 8h14l-1 12H6zM9 8V7a3 3 0 016 0v1",
 } as const;

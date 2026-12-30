@@ -18,10 +18,15 @@ RU = """ООО "KORZINKA"
 Сдача: 5 500,00"""
 
 
+def plain(items):
+    """Название, сумма и количество без скидок и сомнений."""
+    return [i[:3] for i in items]
+
+
 def test_two_line_items():
     photo = parse_text(RU)
     assert photo.shop == "KORZINKA"
-    assert photo.items == [("Хлеб белый", 1000000, 2), ("Молоко 3,2% 1л", 1450000, 1)]
+    assert plain(photo.items) == [("Хлеб белый", 1000000, 2), ("Молоко 3,2% 1л", 1450000, 1)]
     assert photo.total_tiyin == 2450000 and photo.matches
     assert photo.happened_at.isoformat() == "2026-12-27T07:05:00"
 
@@ -29,7 +34,7 @@ def test_two_line_items():
 def test_one_line_items_in_uzbek():
     photo = parse_text("MAKRO MARKET\nNon oq 4 000,00\nTuxum 10 dona 18 000,00\n"
                        "JAMI: 22 000,00\nQQS 12%: 2 357,14\nKarta: 22 000,00")
-    assert photo.items == [("Non oq", 400000, 1), ("Tuxum 10 dona", 1800000, 1)] and photo.matches
+    assert plain(photo.items) == [("Non oq", 400000, 1), ("Tuxum 10 dona", 1800000, 1)] and photo.matches
 
 
 def test_mismatch_is_visible():
@@ -44,19 +49,19 @@ def test_text_without_receipt():
 def test_tax_number_is_not_a_shop():
     text = "ИНН: 301234567\nКорзинка Навои\nо ВВ 3. Масло 28 000,00\nИТОГО 28 000,00"
     photo = parse_text(text)
-    assert photo.shop == "Корзинка Навои" and photo.items == [("Масло", 2800000, 1)]
+    assert photo.shop == "Корзинка Навои" and plain(photo.items) == [("Масло", 2800000, 1)]
 
 
 def test_potato_is_not_a_card_and_pack_size_is_not_a_price():
     photo = parse_text("Картошка\n0,654 x 6 500,00 = 4 251,00\nЧай Ахмад 100г\n"
                        "2*32 700,00 65 400,00\nИТОГО 69 651,00")
-    assert photo.items == [("Картошка", 425100, 0.654), ("Чай Ахмад 100г", 6540000, 2)]
+    assert plain(photo.items) == [("Картошка", 425100, 0.654), ("Чай Ахмад 100г", 6540000, 2)]
     assert photo.matches
 
 
 def test_multiplication_sign_read_as_a_digit():
     photo = parse_text("Сахар 1кг\n3413 500,00\t40 500,00\nИТОГО 40 500,00")
-    assert photo.items == [("Сахар 1кг", 4050000, 3)]
+    assert plain(photo.items) == [("Сахар 1кг", 4050000, 3)]
 
 
 def test_tilted_photo_with_shadow():
@@ -95,8 +100,8 @@ Shu jumladan QQS 12%: 3 739,29
 TO'LOV UCHUN:\t53 400,00
 BONUSLAR
 Jami qo'shildi: 1 234,56""")
-    assert photo.items[:2] == [("Sut tetra 1L", 3490000, 2), ("Banan, kg", 850000, 0.512)]
-    assert photo.items[2] == ("Non 600g", 0, 1)  # цена не прочиталась, но товар не потерян
+    assert plain(photo.items[:2]) == [("Sut tetra 1L", 3490000, 2), ("Banan, kg", 850000, 0.512)]
+    assert plain(photo.items)[2] == ("Non 600g", 0, 1)  # цена не прочиталась, но товар не потерян
     assert photo.total_tiyin == 5340000
 
 

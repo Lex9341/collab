@@ -9,6 +9,7 @@ tesserocr==2.13.0
 pillow==13.0.0
 zxing-cpp==3.2.2
 pypdf==7.4.2
+vosk==0.3.45
 # разработка
 pytest==9.2.0
 httpx==0.29.0

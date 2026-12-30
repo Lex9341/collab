@@ -10,13 +10,13 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from app.core import service
+from app.core import insight, service
 from app.core.entry import BadDate, parse_day
 from app.core.money import NO_NAME, SeveralAmounts, fmt, parse_expense
 from app.core.orders import NotOrders, looks_like_screenshot, read_orders
 from app.core.purchases import Draft, describe, save
 
-HINT = "Пришлите скриншоты экрана «Мои заказы» из Uzum Market, можно несколько. Картинки я не сохраняю."
+HINT = "Пришлите скриншоты экрана «Мои заказы» из Uzum Market, можно несколько. Сами скриншоты я не сохраняю."
 _DAY = re.compile(r"[\d./\s-]+|сегодня|вчера|позавчера", re.IGNORECASE)
 FIELDS = {"name": "название", "price": "сумму за всё количество", "count": "количество",
           "day": "дату, например 12.12.2026"}
@@ -195,6 +195,8 @@ class UzumOrders:
                 for t in saved:
                     warned |= {w["title"]: w["percent"] for w in service.limit_warnings(s, user, t)}
                 text += "".join(f"\n\n⚠️ Лимит «{k}»: использовано {v}%" for k, v in warned.items())
+                if warning := insight.day_warning(s, user, saved):
+                    text += f"\n\n⚠️ {warning}"
                 await call.message.edit_text(text)
                 return
             if action == "edit":
