@@ -91,7 +91,9 @@ export function ReceiptSheet({ data, receipt: first, onClose, onChanged }: {
         setTime(read.timed ? local(read.happened_at).slice(11, 16) : "");
       }
     } catch (e) {
-      say((e as ApiError).message, setError);
+      const { message, same } = e as ApiError;
+      if (same?.draft) await api("DELETE", `/receipts/drafts/${same.draft}`).catch(() => {});
+      say(message, setError);
     } finally {
       setBusy("");
     }
@@ -320,6 +322,47 @@ function Picture({ path }: { path: string }) {
       {state && <p className="hint">{state}</p>}
       {url && <img src={url} alt="Фото чека" />}
     </div>
+  );
+}
+
+/** Прислали чек, который уже сохранён: второй раз не пишем, но фото можно добавить. */
+export function SameReceipt({ text, same, onOpen, onClose }: {
+  text: string;
+  same: { id: number; draft: number | null };
+  onOpen: (receipt: Receipt) => void;
+  onClose: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const run = async (action: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await action();
+      onClose();
+    } catch (e) {
+      setError((e as ApiError).message);
+      setBusy(false);
+    }
+  };
+  const open = async () => onOpen(await api<Receipt>("GET", `/receipts/${same.id}`));
+  return (
+    <section className="ask" role="alert">
+      <p>{text}. Второй раз не записываю.{same.draft && "\n\nФото к нему не было. Добавить это? Товары и суммы не изменятся."}</p>
+      {error && <p className="error">{error}</p>}
+      <div className="pair">
+        {same.draft ? (
+          <button className="primary" disabled={busy} onClick={() => run(async () => {
+            await api("POST", `/receipts/${same.id}/photo`, { draft: same.draft });
+            await open();
+          })}>Добавить фото</button>
+        ) : (
+          <button className="primary" disabled={busy} onClick={() => run(open)}>Открыть чек</button>
+        )}
+        <button className="second" disabled={busy} onClick={() => run(async () => {
+          if (same.draft) await api("DELETE", `/receipts/drafts/${same.draft}`);
+        })}>{same.draft ? "Не надо" : "Закрыть"}</button>
+      </div>
+    </section>
   );
 }
 

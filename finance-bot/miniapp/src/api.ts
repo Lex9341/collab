@@ -158,6 +158,8 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** Такой чек уже сохранён. draft есть, если к нему можно добавить присланное фото. */
+    public same?: { id: number; draft: number | null },
   ) {
     super(message);
   }
@@ -179,6 +181,7 @@ export async function api<T = void>(method: string, path: string, body?: unknown
   }
   if (!response.ok) {
     const detail = (await response.json().catch(() => null))?.detail;
+    if (typeof detail?.text === "string") throw new ApiError(response.status, detail.text, detail);
     throw new ApiError(response.status, typeof detail === "string" ? detail : "Не получилось");
   }
   return response.status === 204 ? (undefined as T) : response.json();

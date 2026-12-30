@@ -175,7 +175,9 @@ async def receipt_photo(request: Request, s: Session, user: User):
                                  "чтобы он занимал весь кадр.")
     card = receipts.from_photo(photo)
     if same := receipts.find_same(s, user, card, photos.digest(data)):
-        raise same_receipt(user, same)
+        # Сохранили без фото: приложение предложит добавить это
+        draft = receipts.new_draft(s, user, card, data).id if receipts.can_attach(s, user, same) else None
+        raise HTTPException(409, {"text": same_receipt(user, same).detail, "id": same.id, "draft": draft})
     return card_json(card) | {"draft": receipts.new_draft(s, user, card, data).id}
 
 
@@ -323,6 +325,29 @@ def send_photo(name: str) -> FileResponse:
 def receipt_file(tx_id: int, s: Session, user: User):
     receipt = receipts.get_receipt(s, user, find_saved_receipt(s, user, tx_id))
     return send_photo(receipt.photo if receipt else "")
+
+
+class Attach(BaseModel):
+    draft: int
+
+
+@router.post("/receipts/{tx_id}/photo", status_code=204)
+def attach_photo(tx_id: int, body: Attach, s: Session, user: User):
+    """Добавить фото к сохранённому чеку. Товары и суммы не меняются."""
+    tx = find_saved_receipt(s, user, tx_id)
+    draft = receipts.get_draft(s, user, body.draft)
+    if not draft or draft.transaction_id:
+        raise HTTPException(410, "Это фото уже обработано")
+    same = receipts.find_same(s, user, receipts.Card.load(draft.data), draft.photo_hash)
+    if not same or same.id != tx.id:
+        raise HTTPException(409, "Это фото другого чека")
+    if not receipts.can_attach(s, user, tx):
+        receipts.drop_draft(s, draft)
+        raise HTTPException(409, "К этому чеку фото уже есть")
+    try:
+        receipts.attach(s, user, tx, draft)
+    except receipts.Gone:
+        raise HTTPException(409, "К этому чеку фото уже есть") from None
 
 
 @router.get("/receipts/drafts/{draft_id}/photo")

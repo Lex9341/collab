@@ -302,6 +302,7 @@ def test_api_flow(client, monkeypatch, sessions):  # noqa: F811
     assert not client.get("/api/receipts?day=2026-12-11", headers=h).json()["items"]
     seen = client.post("/api/receipts/photo", content=b"\xff\xd8\xff b", headers=h)
     assert seen.status_code == 409  # сумма и минута те же, фото другое
+    assert seen.json()["detail"]["draft"] is None  # своё фото у чека уже есть
     with sessions() as s:
         file = photos.path(s.query(Receipt).one().photo)
     assert client.delete(f"/api/transactions/{saved.json()['id']}", headers=h).status_code == 204
@@ -311,6 +312,38 @@ def test_api_flow(client, monkeypatch, sessions):  # noqa: F811
     assert client.get("/api/receipts", headers=h).json()["drafts"]
     client.delete(f"/api/receipts/drafts/{draft}", headers=h)
     assert not client.get("/api/receipts", headers=h).json()["drafts"]
+
+
+def test_photo_for_a_receipt_saved_without_one(client, monkeypatch):  # noqa: F811
+    h, stranger = auth(73), auth(74)
+    client.post("/api/consent", headers=h)
+    client.post("/api/consent", headers=stranger)
+    monkeypatch.setattr(routes, "read_photo", lambda data: shot())
+    seen = client.post("/api/receipts/photo", content=b"\xff\xd8\xff a", headers=h).json()
+    body = {k: seen[k] for k in ("shop", "total_tiyin", "discount_tiyin", "payment", "happened_at", "timed",
+                                 "items", "doubts", "qr")}
+    client.delete(f"/api/receipts/drafts/{seen['draft']}", headers=h)
+    tx = client.post("/api/receipts", json=body | {"accept": True}, headers=h).json()["id"]
+    one = f"/api/receipts/{tx}"
+    before = client.get(one, headers=h).json()
+    assert client.get(one + "/photo", headers=h).status_code == 404
+
+    def send():
+        return client.post("/api/receipts/photo", content=b"\xff\xd8\xff a", headers=h)
+
+    again = send()
+    same = again.json()["detail"]
+    assert again.status_code == 409 and same["id"] == tx and "уже сохранён" in same["text"]
+    draft = {"draft": same["draft"]}
+    assert client.post(one + "/photo", json=draft, headers=stranger).status_code == 404
+    assert client.post(one + "/photo", json=draft, headers=h).status_code == 204
+    assert client.post(one + "/photo", json=draft, headers=h).status_code == 410  # второе нажатие
+    assert client.get(one + "/photo", headers=h).content == b"\xff\xd8\xff a"
+    after = client.get(one, headers=h).json()
+    assert {**after, "photo": None} == {**before, "photo": None}
+    assert len(client.get("/api/receipts", headers=h).json()["items"]) == 1
+    assert not client.get("/api/receipts", headers=h).json()["drafts"]
+    assert send().json()["detail"]["draft"] is None
 
 
 def test_daily_copy(tmp_path, monkeypatch, user):

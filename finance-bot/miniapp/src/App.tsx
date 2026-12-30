@@ -3,7 +3,7 @@ import { api, ApiError, ask, groupDigits, type Item, money, type Month, type Rec
 import { Home } from "./Home";
 import { Reports } from "./Reports";
 import { PaymeSheet } from "./Payme";
-import { Receipts, ReceiptSheet } from "./Receipt";
+import { Receipts, ReceiptSheet, SameReceipt } from "./Receipt";
 import { UzumSheet } from "./Uzum";
 import { Icon, type IconName, Mark, Row, titleOf } from "./ui";
 
@@ -57,6 +57,7 @@ export default function App() {
       setReceipt(await api<Receipt>("POST", "/receipts/photo", await shrink(file)));
     } catch (e) {
       setError(e as ApiError);
+      window.scrollTo({ top: 0 }); // ответ наверху, а кнопка фото ниже
     } finally {
       setReading(false);
     }
@@ -120,11 +121,14 @@ export default function App() {
         ) : (
           tab !== "Настройки" && tab !== "Анализ" && !(tab === "Операции" && history) && months
         )}
-        {error && (
+        {error?.same ? (
+          <SameReceipt text={error.message} same={error.same} onOpen={setReceipt} onClose={() => setError(null)} />
+        ) : error && (
           <p className="error" role="alert">
             {error.message}
           </p>
         )}
+        {reading && <p className="hint" role="status">Читаю чек. Это до минуты, не закрывайте приложение.</p>}
         {tab === "Главная" && <Home data={data} reading={reading} onPhoto={photo} onScan={scan} onUzum={() => setUzum(true)} onPayme={() => setPayme(true)} onAdd={() => setAdding(true)} onTab={setTab} />}
         {tab === "Операции" && (
           <div className="pair">
