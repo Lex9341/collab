@@ -11,6 +11,7 @@ for lang in rus uzb eng; do  # словари для чтения фото че�
 done
 speech=backend/speech/vosk-model-small-ru-0.22  # распознавание голоса, 45 МБ
 [ -d "$speech" ] || { mkdir -p backend/speech && curl -sSfL -o backend/speech/model.zip https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip && python3 -m zipfile -e backend/speech/model.zip backend/speech && rm backend/speech/model.zip; } || echo "Модель голоса не скачалась, голосовые читаться не будут"
+[ "${1:-}" != prepare ] || exit 0  # только подготовка, без запуска
 cd backend
 .venv/bin/alembic upgrade head
 exec .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port "${PORT:-8000}"

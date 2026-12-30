@@ -32,6 +32,8 @@ cp .env.example .env   # вписать BOT_TOKEN от @BotFather
 ./run.sh
 ```
 
+Перенос на сервер одной командой: `./deploy/to-server.sh пользователь@адрес`, подробнее в описании проекта.
+
 Подробности, ограничения и план: [finance-bot/README.md](finance-bot/README.md).
 
 **Стек:** Python, FastAPI, aiogram, SQLite, Tesseract, React, TypeScript.
