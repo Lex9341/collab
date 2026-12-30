@@ -23,5 +23,11 @@ class Settings(BaseSettings):
     small_min_count: int = 8
     spike_percent: int = 30
 
+    # Необычно большая трата: во столько раз больше обычной в своей категории
+    big_times: int = 3
+    big_min_tiyin: int = 100_000 * 100
+    big_min_count: int = 5  # меньше прошлых трат — сравнивать не с чем
+    big_days: int = 90
+
 
 settings = Settings()

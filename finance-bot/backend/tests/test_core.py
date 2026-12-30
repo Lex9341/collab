@@ -61,8 +61,9 @@ def test_format():
 
 
 @pytest.mark.parametrize("name,code", [
-    ("Такси домой", "transport"), ("комиссия за перевод", "fee"), ("Korzinka", "food"),
-    ("аптека", "health"), ("нечто", "other"), ("доставка плова", "delivery"),
+    ("Такси домой", "transport"), ("комиссия за перевод", "other"), ("Korzinka", "food"),
+    ("аптека", "other"), ("нечто", "other"), ("доставка плова", "food"),
+    ("интернет", "comm"), ("курсы", "study"), ("netflix", "fun"),
 ])
 def test_category(name, code):
     assert guess_category(name) == code
@@ -74,7 +75,7 @@ def test_twenty_expenses_total_and_delete(s, user):
     report = service.month_report(s, user, *service.current_month(user))
     assert report["total_tiyin"] == 210_000 * 100
     service.set_limit(s, user, "total", 100)
-    service.set_category(s, user, service.get_tx(s, user, 1), "cafe")
+    service.set_category(s, user, service.get_tx(s, user, 1), "food")
     service.delete_user(s, user)
     for table in Base.metadata.sorted_tables:
         assert s.scalar(select(func.count()).select_from(table)) == 0, table.name
@@ -111,11 +112,11 @@ def tx(i, merchant, sums, category, verdict=None):
 
 
 def test_waste_counts_each_expense_once():
-    current = [tx(i, f"кофе {i}", 20_000, "cafe") for i in range(8)]
+    current = [tx(i, f"кофе {i}", 20_000, "food") for i in range(8)]
     current[0].verdict = "waste"
-    current += [tx(20, "Netflix", 90_000, "subs"), tx(21, "комиссия", 5_000, "fee"),
-                tx(22, "аренда", 3_000_000, "home")]
-    old = [tx(30, "netflix", 90_000, "subs"), tx(31, "аренда", 3_000_000, "home")]
+    current += [tx(20, "Netflix", 90_000, "fun"), tx(21, "комиссия", 5_000, "other"),
+                tx(22, "аренда", 3_000_000, "comm")]
+    old = [tx(30, "netflix", 90_000, "fun"), tx(31, "аренда", 3_000_000, "comm")]
     found = {f["kind"]: f["saving_tiyin"] // 100 for f in find_waste(current, [old])}
     # После отметки «зря» остаётся 7 мелких покупок, порог 8 не достигнут
     assert found == {"marked": 20_000, "fee": 5_000, "subscription": 90_000}

@@ -4,11 +4,15 @@ from collections import defaultdict
 from statistics import median
 
 from app.config import settings
-from app.core.categories import CATEGORIES
+from app.core.categories import KINDS, kind_of
 from app.core.money import fmt
 
 # Эти категории сами по себе лишними не называем
 PROTECTED = {"food", "health", "home"}
+
+
+def kind(t) -> str:
+    return kind_of(t.merchant, t.category)
 
 
 def find_waste(current: list, history: list[list]) -> list[dict]:
@@ -34,7 +38,7 @@ def find_waste(current: list, history: list[list]) -> list[dict]:
         total = fmt(sum(t.amount_tiyin for t in marked))
         add("marked", f"Вы отметили «зря»: {len(marked)} шт. на {total}", marked)
 
-    fees = [t for t in current if t.category == "fee" and candidate(t)]
+    fees = [t for t in current if kind(t) == "fee" and candidate(t)]
     if fees:
         total = fmt(sum(t.amount_tiyin for t in fees))
         add("fee", f"Комиссии: {total}. Можно ли платить без них?", fees)
@@ -43,7 +47,7 @@ def find_waste(current: list, history: list[list]) -> list[dict]:
     subs = defaultdict(list)
     for t in current:
         key = (t.merchant.lower(), t.amount_tiyin)
-        if key in previous and t.category not in PROTECTED | {"transfer"} and candidate(t):
+        if key in previous and kind(t) not in PROTECTED | {"transfer"} and candidate(t):
             subs[key].append(t)
     for (_, amount), txs in subs.items():
         # Списание раз в месяц. Частые одинаковые покупки (метро) ловит следующее правило
@@ -54,24 +58,24 @@ def find_waste(current: list, history: list[list]) -> list[dict]:
     small = defaultdict(list)
     for t in current:
         if (t.amount_tiyin < settings.small_max_tiyin and candidate(t)
-                and t.category not in PROTECTED | {"transfer"}):
-            small[t.category].append(t)
+                and kind(t) not in PROTECTED | {"transfer"}):
+            small[kind(t)].append(t)
     for code, txs in small.items():
         if len(txs) >= settings.small_min_count:
             total = fmt(sum(t.amount_tiyin for t in txs))
-            add("small", f"{CATEGORIES[code]}: {len(txs)} мелких покупок на {total}. Нужны все?",
+            add("small", f"{KINDS[code][0]}: {len(txs)} мелких покупок на {total}. Нужны все?",
                 txs)
 
     if len(history) >= 3 and all(history[:3]):
-        for code in {t.category for t in current} - PROTECTED - {"transfer"}:
-            now = sum(t.amount_tiyin for t in current if t.category == code)
-            base = median(sum(t.amount_tiyin for t in m if t.category == code)
+        for code in {kind(t) for t in current} - PROTECTED - {"transfer"}:
+            now = sum(t.amount_tiyin for t in current if kind(t) == code)
+            base = median(sum(t.amount_tiyin for t in m if kind(t) == code)
                           for m in history[:3])
             if base > 0 and now * 100 >= base * (100 + settings.spike_percent):
                 # Только подсказка: в экономию не идёт, чтобы не считать траты дважды
                 findings.append({
                     "kind": "spike",
-                    "text": f"{CATEGORIES[code]}: {fmt(now)}, обычно около {fmt(int(base))}",
+                    "text": f"{KINDS[code][0]}: {fmt(now)}, обычно около {fmt(int(base))}",
                     "saving_tiyin": 0,
                 })
     return findings

@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import BigInteger, ForeignKey, Index, String, UniqueConstraint
+from sqlalchemy import BigInteger, Float, ForeignKey, Index, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -55,7 +55,22 @@ class ReceiptItem(Base):
     transaction_id: Mapped[int] = mapped_column(
         ForeignKey("transactions.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(200))
-    total_tiyin: Mapped[int] = mapped_column(BigInteger)
+    total_tiyin: Mapped[int] = mapped_column(BigInteger)  # за всё количество
+    quantity: Mapped[float] = mapped_column(Float, default=1, server_default="1")
+
+
+class UzumPrice(Base):
+    """Такой же товар на Uzum Market, который нашёл сам пользователь."""
+
+    __tablename__ = "uzum_prices"
+    __table_args__ = (UniqueConstraint("user_id", "name"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(200))  # название из чека, маленькими буквами
+    title: Mapped[str] = mapped_column(String(200))
+    url: Mapped[str] = mapped_column(String(500))
+    price_tiyin: Mapped[int] = mapped_column(BigInteger)
+    checked_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
 class Rule(Base):

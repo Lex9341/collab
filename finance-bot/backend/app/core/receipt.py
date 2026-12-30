@@ -18,6 +18,15 @@ class ReceiptQr:
     url: str
     happened_at: datetime | None  # UTC; None, если дату прочитать не удалось
 
+    @property
+    def number(self) -> str:
+        return self.fiscal_key.split(":")[1]
+
+    @property
+    def same_receipt(self) -> str:
+        """Номер и время до секунды. В скачанном PDF нет кода проверки, поэтому сравниваем по ним."""
+        return ":" + ":".join(self.fiscal_key.split(":")[1:3]) + ":"
+
 
 def parse_qr(text: str) -> ReceiptQr | None:
     """Принимаем только https и точный адрес налоговой. Сервер ссылку не открывает."""

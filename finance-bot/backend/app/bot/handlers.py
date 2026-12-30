@@ -13,17 +13,24 @@ from aiogram.types import (
 )
 
 from app.bot.menu import set_button
+from app.bot.uzum_orders import HINT as UZUM_HINT
+from app.bot.uzum_orders import UzumOrders
 from app.config import settings
 from app.core import service
-from app.core.categories import CATEGORIES, find_category
+from app.core.categories import CATEGORIES, category_title, find_category
+from app.core.entry import BadDate, parse_entry
 from app.core.money import NO_NAME, SeveralAmounts, fmt, parse_expense
 from app.core.ocr import MAX_BYTES, BadPhoto, read_photo
+from app.core.purchases import in_uzum
 from app.core.ratelimit import RateLimit
+from app.core.uzum import UzumError, fetch_product, product_url
 
 SCAN = ("Пришлите сюда фото чека: я прочитаю товары и сумму. Снимайте ровно, при хорошем свете, "
-        "чек на весь кадр. Фото я не сохраняю.")
+        "чек на весь кадр. Фото я не сохраняю.\n\nТочнее всего так: откройте чек по QR на сайте "
+        "ofd.soliq.uz, нажмите там «скачать» и пришлите мне PDF.")
 COMMANDS = {
     "scan": "Сканировать чек",
+    "uzum": "Покупки из Uzum Market",
     "month": "Отчёт за месяц",
     "waste": "Лишние траты",
     "limit": "Поставить лимит",
@@ -33,12 +40,13 @@ COMMANDS = {
 APP_HINT = "\n\nПриложение: кнопка «Расходы» слева от поля ввода."
 HELP = (
     "Напишите трату одним сообщением, например:\n<code>такси 25000</code>\n"
-    "<code>продукты 180 тыс</code>\n\n"
+    "<code>продукты 180 тыс</code>\n<code>вчера обед 45000</code>\n\n"
+    "Доход:\n<code>зарплата 3 млн</code>\n<code>+500000 подработка</code>\n\n"
     + "\n".join(f"/{c} — {t.lower()}" for c, t in COMMANDS.items())
 )
 CONSENT = (
-    "Привет! Я считаю расходы и помогаю найти лишние траты.\n\n"
-    "Я сохраню ваш Telegram ID и траты, которые вы запишете. Больше ничего. "
+    "Привет! Я считаю доходы и расходы и помогаю найти лишние траты.\n\n"
+    "Я сохраню ваш Telegram ID, доходы и траты, которые вы запишете. Больше ничего. "
     "Удалить всё можно командой /delete.\n\n"
     "Никогда не присылайте номер карты, PIN, CVV и коды из SMS."
 )
@@ -62,17 +70,42 @@ def app_button() -> InlineKeyboardMarkup | None:
     return InlineKeyboardMarkup(inline_keyboard=[[button]])
 
 
-def tx_keyboard(tx_id: int) -> InlineKeyboardMarkup:
+def tx_keyboard(tx) -> InlineKeyboardMarkup:
+    tx_id = tx.id
+    if tx.direction == "income":
+        return kb([("Это расход", f"f:{tx_id}"), ("Удалить", f"x:{tx_id}")])
+    uzum = [[("Сравнить с Uzum", f"u:{tx_id}")]] if tx.source == "receipt_photo" else []
     return kb(
+        *uzum,
         [("Нужно", f"v:{tx_id}:need"), ("Дешевле", f"v:{tx_id}:cheaper"),
          ("Зря", f"v:{tx_id}:waste")],
-        [("Категория", f"c:{tx_id}"), ("Отменить", f"x:{tx_id}")],
+        [("Категория", f"c:{tx_id}")]
+        + ([("Это доход", f"f:{tx_id}")] if tx.source == "manual" else [])
+        + [("Удалить", f"x:{tx_id}")],
     )
 
 
 def tx_text(tx) -> str:
-    text = f"<b>{escape(tx.merchant)}</b>: {fmt(tx.amount_tiyin)}\n{CATEGORIES[tx.category]}"
+    sign = "+" if tx.direction == "income" else ""
+    text = f"<b>{escape(tx.merchant)}</b>: {sign}{fmt(tx.amount_tiyin)}\n{category_title(tx.category)}"
+    text += " · Uzum" if tx.source == "uzum_market" else ""
     return text + (f" · {service.VERDICTS[tx.verdict]}" if tx.verdict else "")
+
+
+def price_text(row: dict) -> str:
+    """Одна строка сравнения: товар из чека и такой же на Uzum."""
+    number = f"{row['quantity']:g}".replace(".", ",")
+    text = f"<b>{escape(row['name'])}</b>: {fmt(row['unit_tiyin'])}"
+    if row["quantity"] != 1:
+        text += f" за 1 (в чеке {number} на {fmt(row['total_tiyin'])})"
+    if uzum := row["uzum"]:
+        diff = uzum["cheaper_tiyin"]
+        result = (f"на Uzum дешевле на {fmt(diff)}" if diff > 0 else
+                  f"в магазине дешевле на {fmt(-diff)}" if diff < 0 else "цена одинаковая")
+        day = f"{uzum['checked_at'][8:10]}.{uzum['checked_at'][5:7]}"
+        text += (f"\n<a href=\"{escape(uzum['url'])}\">Uzum</a> {day}: "
+                 f"{fmt(uzum['price_tiyin'])}, {result}")
+    return text
 
 
 def findings_text(report: dict) -> str:
@@ -83,10 +116,12 @@ def findings_text(report: dict) -> str:
 
 
 def month_text(report: dict) -> str:
-    if not report["total_tiyin"]:
+    if not report["total_tiyin"] and not report["income_tiyin"]:
         return "В этом месяце трат пока нет.\n\n" + HELP
     period = f"{report['month']:02d}.{report['year']}"
-    lines = [f"<b>Потрачено за {period}: {fmt(report['total_tiyin'])}</b>", ""]
+    income = fmt(report["income_tiyin"]) if report["income_tiyin"] else "пока не записаны"
+    lines = [f"Доходы: {income}",
+             f"<b>Потрачено за {period}: {fmt(report['total_tiyin'])}</b>", ""]
     for c in report["categories"]:
         percent = c["amount_tiyin"] * 100 // report["total_tiyin"]
         lines.append(f"{c['title']}: {fmt(c['amount_tiyin'])} ({percent}%)")
@@ -102,9 +137,23 @@ def month_text(report: dict) -> str:
 def make_router(sessions) -> Router:
     router = Router()
     limiter = RateLimit(settings.requests_per_minute)
-    photo_limiter = RateLimit(6)
+    photo_limiter = RateLimit(12)
     drafts: dict[int, object] = {}  # прочитанный чек, пока ждём подтверждения
+    products: dict[int, object] = {}  # товар Uzum, пока ждём, с чем его сравнить
     waiting: dict[int, str] = {}  # на что потратили, пока ждём сумму
+    orders = UzumOrders()  # покупки со скриншотов Uzum
+    orders.register(router)
+    repeats: dict[str, tuple] = {}  # похожие записи, пока ждём «записать ещё раз»
+
+    def saved_text(s, user, tx) -> str:
+        text = ("Записал доход\n" if tx.direction == "income" else "Записал\n") + tx_text(tx)
+        if (day := service.local_time(user, tx.happened_at)).date() != service.today(user):
+            text += f"\nДата: {day:%d.%m.%Y}"
+        if "big" in service.tx_flags(s, user, [tx])[tx.id]:
+            text += "\n\n❗ Необычно большая трата для этой категории. Проверьте сумму."
+        for item in service.limit_warnings(s, user, tx):
+            text += f"\n\n⚠️ Лимит «{item['title']}»: использовано {item['percent']}%"
+        return text
 
     @router.message.outer_middleware()
     @router.callback_query.outer_middleware()
@@ -138,10 +187,72 @@ def make_router(sessions) -> Router:
     async def start(message: Message):
         await message.answer(help_text(), reply_markup=app_button())
 
+    @router.message(F.text.func(product_url))
+    async def uzum_link(message: Message, s, user):
+        items = service.last_receipt_items(s, user)
+        if not items:
+            await message.answer("Сначала пришлите фото чека, потом ссылку на такой же товар.")
+            return
+        if not photo_limiter.allow(message.from_user.id):
+            await message.answer("Слишком много запросов, подождите минуту.")
+            return
+        try:
+            product = await fetch_product(product_url(message.text))
+        except UzumError as error:
+            await message.answer(str(error))
+            return
+        products[message.from_user.id] = product
+        items = sorted(items, key=lambda i: service.similar(i.name, product.title), reverse=True)
+        await message.answer(
+            f"На Uzum: <b>{escape(product.title)}</b>, {fmt(product.price_tiyin)}\n\n"
+            "Какой это товар из последнего чека?",
+            reply_markup=kb(*[[(i.name[:60], f"p:{i.id}")] for i in items[:20]]))
+
+    @router.callback_query(F.data.regexp(r"^p:\d+$"))
+    async def uzum_match(call: CallbackQuery, s, user):
+        await call.answer()
+        product = products.pop(call.from_user.id, None)
+        item = service.get_item(s, user, int(call.data[2:]))
+        if not product or not item:
+            await call.message.edit_text("Пришлите ссылку на товар ещё раз.")
+            return
+        service.save_uzum_price(s, user, item, product)
+        row = service.compare_items(s, user, [item])[0]
+        await call.message.edit_text(
+            price_text(row) + "\n\nПроверьте, что вес или объём одинаковый. "
+            "Доставка не учтена. В следующих чеках сравню этот товар сам.",
+            disable_web_page_preview=True)
+
+    @router.callback_query(F.data.regexp(r"^u:\d+$"))
+    async def uzum_compare(call: CallbackQuery, s, user):
+        await call.answer()
+        tx = service.get_tx(s, user, int(call.data[2:]))
+        rows = service.compare_items(
+            s, user, service.items_by_tx(s, user, [tx]).get(tx.id, [])) if tx else []
+        if not rows:
+            await call.message.answer("В этом чеке нет товаров.")
+            return
+        known = [price_text(r) for r in rows if r["uzum"]]
+        unknown = [r for r in rows if not r["uzum"]][:20]
+        text = "\n\n".join(known[:20])
+        if unknown:
+            text += ("\n\n" if text else "") + (
+                "Нажмите на товар, откроется поиск Uzum. Найдите такой же и пришлите мне "
+                "ссылку на него: я сравню цену и запомню.")
+        await call.message.answer(
+            text, disable_web_page_preview=True,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=r["name"][:60], url=r["search_url"])]
+                for r in unknown]) if unknown else None)
+
     @router.message(Command("scan"))
     @router.message(F.text.contains("://"))  # в ссылке есть цифры, но это не сумма
     async def scan(message: Message):
         await message.answer(SCAN)
+
+    @router.message(Command("uzum"))
+    async def uzum(message: Message):
+        await message.answer(UZUM_HINT)
 
     @router.message(Command("month"))
     async def month(message: Message, s, user):
@@ -188,6 +299,10 @@ def make_router(sessions) -> Router:
             service.delete_user(s, user)
             waiting.pop(call.from_user.id, None)
             drafts.pop(call.from_user.id, None)
+            orders.forget(call.from_user.id)
+            for key in [k for k, v in repeats.items() if v[0] == call.from_user.id]:
+                del repeats[key]
+            products.pop(call.from_user.id, None)
             await call.message.edit_text("Все ваши данные удалены. Начать заново: /start")
         else:
             await call.message.edit_text("Ничего не удалено.")
@@ -200,9 +315,12 @@ def make_router(sessions) -> Router:
     async def expense(message: Message, s, user):
         lines = [line for line in message.text.splitlines() if line.strip()][:20]
         name = waiting.pop(message.from_user.id, None)
-        for line in lines:
+        for number, line in enumerate(lines):
             try:
-                parsed = parse_expense(line)
+                parsed = parse_entry(line, user.timezone)
+            except BadDate:
+                await message.answer(f"Такой даты нет или она ещё не наступила: «{escape(line[:100])}»")
+                continue
             except SeveralAmounts:
                 await message.answer(f"Вижу несколько сумм: «{escape(line[:100])}». "
                                      "Напишите каждую трату с новой строки.")
@@ -216,42 +334,86 @@ def make_router(sessions) -> Router:
                     await message.answer(f"Не понял сумму: «{escape(line[:100])}». "
                                          "Напишите так: <code>такси 25000</code>")
                 continue
-            merchant, amount = parsed
-            if merchant == NO_NAME and name:
-                merchant, name = name, None
-            tx = service.add_expense(s, user, merchant, amount)
-            text = "Записал\n" + tx_text(tx)
-            for item in service.limit_warnings(s, user, tx):
-                text += f"\n\n⚠️ Лимит «{item['title']}»: использовано {item['percent']}%"
-            await message.answer(text, reply_markup=tx_keyboard(tx.id))
+            if parsed.merchant == NO_NAME and name:
+                parsed.merchant, name = name, None
+            if old := service.find_repeat(s, user, parsed.merchant, parsed.amount_tiyin,
+                                          parsed.happened_at, parsed.direction):
+                key = f"{message.from_user.id}_{message.message_id}_{number}"
+                if len(repeats) >= 1000:
+                    repeats.pop(next(iter(repeats)))
+                repeats[key] = (message.from_user.id, parsed)
+                await message.answer(escape(service.repeat_text(user, old)) + " Записать ещё раз?",
+                                     reply_markup=kb([("Да, ещё одна", f"d:{key}:yes"),
+                                                      ("Нет, это она же", f"d:{key}:no")]))
+                continue
+            tx = service.add_expense(s, user, parsed.merchant, parsed.amount_tiyin,
+                                     happened_at=parsed.happened_at, direction=parsed.direction)
+            await message.answer(saved_text(s, user, tx), reply_markup=tx_keyboard(tx))
 
-    @router.message(F.photo | F.document.mime_type.startswith("image/"))
+    @router.callback_query(F.data.regexp(r"^d:\w+:(yes|no)$"))
+    async def repeat(call: CallbackQuery, s, user):
+        await call.answer()
+        _, key, answer = call.data.split(":")
+        owner, entry = repeats.get(key, (None, None))
+        if owner != call.from_user.id:
+            await call.message.edit_text("Этот вопрос устарел. Напишите запись ещё раз.")
+            return
+        del repeats[key]
+        if answer == "no":
+            await call.message.edit_text("Не записал: она уже есть.")
+            return
+        tx = service.add_expense(s, user, entry.merchant, entry.amount_tiyin,
+                                 happened_at=entry.happened_at, direction=entry.direction)
+        await call.message.edit_text(saved_text(s, user, tx), reply_markup=tx_keyboard(tx))
+
+    @router.message(F.photo | F.document.mime_type.startswith("image/")
+                    | (F.document.mime_type == "application/pdf"))
     async def receipt(message: Message, s, user):
         if not photo_limiter.allow(message.from_user.id):
-            await message.answer("Не больше 6 фото в минуту, подождите немного.")
+            await message.answer("Не больше 12 фото в минуту, подождите немного.")
             return
         file = message.photo[-1] if message.photo else message.document
         if (file.file_size or 0) > MAX_BYTES:
             await message.answer("Фото больше 10 МБ")
             return
-        await message.answer("Читаю чек…")
-        data = await message.bot.download(file)
+        await message.answer("Читаю, это займёт до минуты…")
+        data = (await message.bot.download(file)).read()
         try:
-            photo = await asyncio.to_thread(read_photo, data.read())
+            if await orders.take(message, data, s, user, "uzum" in (message.caption or "").lower()):
+                return
+            photo = await asyncio.to_thread(read_photo, data)
         except BadPhoto as error:
             await message.answer(str(error))
             return
         if photo.qr and service.find_receipt(s, user, photo.qr):
             await message.answer("Этот чек уже добавлен")
             return
-        lines = [f"• {escape(name)}: {fmt(amount)}" for name, amount in photo.items[:30]]
+        if await orders.take_receipt(message, photo, s, user):
+            return
+        lines = [f"• {escape(name)}: {fmt(amount)}"
+                 + (f" ({quantity:g} × {fmt(round(amount / quantity))})" if quantity != 1 else "")
+                 for name, amount, quantity in photo.items[:30]]
         if not photo.total_tiyin:
             await message.answer("\n".join(["Не нашёл итог чека.", *lines, "",
                                  "Снимите ровнее и ближе или напишите: <code>продукты 87500</code>"]))
             return
         drafts[message.from_user.id] = (message.message_id, photo)
+        old = service.find_repeat(s, user, photo.shop or "Чек", photo.total_tiyin,
+                                  photo.happened_at, source="receipt_photo")
         check = ("Сумма товаров сошлась с итогом." if photo.matches else
+                 f"⚠️ Цена «{escape(photo.guessed)}» прочиталась не полностью, "
+                 "я вычислил её по итогу. Проверьте её." if photo.guessed else
                  "⚠️ Товары не сошлись с итогом: часть строк прочитана неточно. Проверьте сумму.")
+        bought = photo.happened_at and service.local_time(user, photo.happened_at).date()
+        if known := in_uzum(s, user, [i.total_tiyin for i in photo.items], bought):
+            check += ("\n\n⚠️ Из Uzum уже записано: "
+                      + escape(", ".join(f"«{t.merchant[:40]}»" for t in known[:5]))
+                      + ". Если это тот же заказ, нажмите «Не надо».")
+        if photo.qr and not photo.matches:
+            check += (f"\n\nТочнее: <a href=\"{escape(photo.qr.url)}\">откройте чек</a>, нажмите там "
+                      "«скачать» и пришлите мне PDF.")
+        if old:
+            check += "\n\n⚠️ " + escape(service.repeat_text(user, old)) + " Всё равно записать?"
         await message.answer(
             "\n".join([f"<b>{escape(photo.shop or 'Чек')}: {fmt(photo.total_tiyin)}</b>", *lines, "",
                        check]),
@@ -275,15 +437,15 @@ def make_router(sessions) -> Router:
         except service.DuplicateReceipt:
             await call.message.edit_text("Этот чек уже добавлен")
             return
-        text = f"Записал, товаров: {len(photo.items)}\n" + tx_text(tx)
-        await call.message.edit_text(text, reply_markup=tx_keyboard(tx.id))
+        text = saved_text(s, user, tx).replace("Записал", f"Записал, товаров: {len(photo.items)}", 1)
+        await call.message.edit_text(text, reply_markup=tx_keyboard(tx))
 
     @router.message()
     async def other(message: Message):
         await message.answer("Это пока не читаю. Пришлите фото чека или напишите текстом: "
                              "<code>такси 25000</code>")
 
-    @router.callback_query(F.data.regexp(r"^[vcxs]:\d+(:\w+)?$"))
+    @router.callback_query(F.data.regexp(r"^[vcxsykfg]:\d+(:\w+)?$"))
     async def edit(call: CallbackQuery, s, user):
         action, tx_id, *rest = call.data.split(":")
         value = rest[0] if rest else ""
@@ -293,10 +455,29 @@ def make_router(sessions) -> Router:
             return
         await call.answer()
         if action == "x":
-            text = f"Отменено: {tx_text(tx)}"
+            await call.message.edit_text(
+                f"Удалить эту запись?\n{tx_text(tx)}",
+                reply_markup=kb([("Да, удалить", f"y:{tx.id}"), ("Нет", f"k:{tx.id}")]))
+        elif action == "k":
+            await call.message.edit_text(tx_text(tx), reply_markup=tx_keyboard(tx))
+        elif action == "f":
+            other = "расход" if tx.direction == "income" else "доход"
+            await call.message.edit_text(
+                f"Сделать эту запись: {other}?\n{tx_text(tx)}",
+                reply_markup=kb([("Да", f"g:{tx.id}:{other == 'доход' and 'income' or 'expense'}"),
+                                 ("Нет", f"k:{tx.id}")]))
+        elif action == "g":
+            if value not in ("income", "expense") or tx.source != "manual":
+                return
+            service.set_direction(s, user, tx, value)
+            await call.message.edit_text(tx_text(tx), reply_markup=tx_keyboard(tx))
+        elif action == "y":
+            text = f"Удалено: {tx_text(tx)}"
             s.delete(tx)
             s.commit()
             await call.message.edit_text(text)
+        elif tx.direction == "income":
+            return  # старая кнопка: у дохода нет категории и оценки
         elif action == "c":
             buttons = [(title, f"s:{tx.id}:{code}") for code, title in CATEGORIES.items()]
             rows = [buttons[i : i + 3] for i in range(0, len(buttons), 3)]
@@ -309,6 +490,6 @@ def make_router(sessions) -> Router:
                 service.set_category(s, user, tx, value)
             else:
                 return  # ничего не изменилось, Telegram отклонит такую правку
-            await call.message.edit_text(tx_text(tx), reply_markup=tx_keyboard(tx.id))
+            await call.message.edit_text(tx_text(tx), reply_markup=tx_keyboard(tx))
 
     return router

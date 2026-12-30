@@ -1,11 +1,23 @@
 export type Verdict = "need" | "cheaper" | "waste";
-export type Item = { name: string; total_tiyin: number };
+export type Item = {
+  name: string;
+  total_tiyin: number;
+  quantity: number;
+  /** Есть только у сохранённых покупок. */
+  unit_tiyin?: number;
+  search_url?: string;
+  uzum?: { title: string; url: string; price_tiyin: number; checked_at: string; cheaper_tiyin: number } | null;
+};
 export type Tx = {
   id: number;
   merchant: string;
   amount_tiyin: number;
   category: string;
+  direction: "expense" | "income";
+  source: string;
   verdict: Verdict | null;
+  /** repeat — повтор за день, big — необычно большая трата. */
+  flags: ("repeat" | "big")[];
   items: Item[];
   happened_at: string;
 };
@@ -14,6 +26,8 @@ export type Month = {
   month: number;
   total_tiyin: number;
   previous_tiyin: number;
+  income_tiyin: number;
+  previous_income_tiyin: number;
   waste_tiyin: number;
   saving_tiyin: number;
   categories: { code: string; title: string; amount_tiyin: number; previous_tiyin: number }[];
@@ -27,17 +41,48 @@ export type Month = {
   }[];
   transactions: Tx[];
   all_categories: Record<string, string>;
+  /** Доходы минус расходы за всё время. null, если доходов ещё нет. */
+  saved_tiyin: number | null;
+  days: { day: number; income_tiyin: number; expense_tiyin: number }[];
+  /** true: прошлый месяц взят только за столько же дней. */
+  same_days: boolean;
+  before_income_tiyin: number;
+  before_expense_tiyin: number;
   enough_history: boolean;
 };
 
 export type Receipt = {
   qr: string | null;
   url: string | null;
+  number?: string | null;
   happened_at: string | null;
   shop?: string;
   total_tiyin?: number | null;
   items?: Item[];
   matches?: boolean;
+  /** Товар, цену которого бот вычислил из итога. */
+  guessed?: string;
+};
+
+/** То, что прочиталось со скриншота Uzum. */
+export type Order = {
+  name: string;
+  details: string;
+  price_tiyin: number;
+  quantity: number;
+  status: string;
+  delivered: boolean;
+  day: string | null;
+  order: string;
+  unsure: boolean;
+  /** Дата похожей записи, которая уже есть. */
+  old: string | null;
+};
+export type UzumRead = {
+  items: Order[];
+  hidden: string[];
+  cut: number;
+  receipt: { day: string; totals: number[]; qr: string | null } | null;
 };
 
 type TelegramApp = {
@@ -46,6 +91,10 @@ type TelegramApp = {
   showScanQrPopup(params: { text: string }, callback: (text: string) => boolean): void;
   openLink(url: string): void;
   initData: string;
+  initDataUnsafe?: { user?: { first_name?: string } };
+  setHeaderColor(color: string): void;
+  setBackgroundColor(color: string): void;
+  setBottomBarColor(color: string): void;
   ready(): void;
   expand(): void;
   showConfirm(text: string, callback: (ok: boolean) => void): void;
@@ -82,8 +131,21 @@ export async function api<T = void>(method: string, path: string, body?: unknown
   return response.status === 204 ? (undefined as T) : response.json();
 }
 
+/** Вопрос перед изменением или удалением. */
+export const ask = (text: string) =>
+  new Promise<boolean>((done) =>
+    tg?.isVersionAtLeast("6.2") ? tg.showConfirm(text, done) : done(window.confirm(text)),
+  );
+
 export const money = (tiyin: number) =>
   (tiyin / 100).toLocaleString("ru-RU", { maximumFractionDigits: 2 }) + " сум";
+
+/** Коротко для графика: 1,5 млн, 300 тыс. */
+export const shortMoney = (tiyin: number) => {
+  const sums = tiyin / 100;
+  const [value, unit] = sums >= 1e9 ? [sums / 1e9, " млрд"] : sums >= 1e6 ? [sums / 1e6, " млн"] : sums >= 1e3 ? [sums / 1e3, " тыс"] : [sums, ""];
+  return value.toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + unit;
+};
 
 /** «25 000» -> 2500000 тийин. 0, если суммы нет. */
 export const toTiyin = (text: string) => Number(text.replace(/\D/g, "")) * 100;
@@ -94,16 +156,16 @@ export const groupDigits = (text: string) =>
     .slice(0, 10)
     .replace(/\B(?=(\d{3})+$)/g, " ");
 
-/** Уменьшаем фото перед отправкой: мобильный интернет медленный. */
+/** Слегка уменьшаем фото. Сильнее нельзя: на длинном чеке буквы станут нечитаемыми. */
 export async function shrink(file: File): Promise<Blob> {
   try {
     const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
-    const scale = Math.min(1, 2400 / Math.max(bitmap.width, bitmap.height));
+    const scale = Math.min(1, 4000 / Math.max(bitmap.width, bitmap.height));
     const canvas = document.createElement("canvas");
     canvas.width = Math.round(bitmap.width * scale);
     canvas.height = Math.round(bitmap.height * scale);
     canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/jpeg", 0.85));
+    const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/jpeg", 0.9));
     return blob ?? file;
   } catch {
     return file;

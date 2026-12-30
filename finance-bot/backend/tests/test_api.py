@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.api import routes
 from app.api.routes import router
-from app.core.ocr import Photo
+from app.core.ocr import Line, Photo
 
 
 @pytest.fixture
@@ -60,7 +60,7 @@ def test_receipt_scan(client):
     for h in (a, b):
         client.post("/api/consent", headers=h)
     seen = client.post("/api/receipts/check", json={"qr": QR}, headers=a).json()
-    assert seen == {"url": QR, "happened_at": "2026-11-30T18:30:00+00:00"}
+    assert seen == {"url": QR, "happened_at": "2026-11-30T18:30:00+00:00", "number": "77"}
     body = {"merchant": "Korzinka", "amount_tiyin": 100, "qr": QR}
     tx = client.post("/api/transactions", json=body, headers=a).json()
     assert tx["happened_at"] == "2026-11-30T18:30:00+00:00"
@@ -93,12 +93,14 @@ def test_receipt_photo(client, monkeypatch):
     big = client.post("/api/receipts/photo", content=b"0" * (10 * 1024 * 1024 + 1), headers=h)
     assert big.status_code == 413
     monkeypatch.setattr(routes, "read_photo", lambda data: Photo(
-        shop="Makro", total_tiyin=400000, items=[("Non oq", 400000)]))
+        shop="Makro", total_tiyin=400000, items=[Line("Non oq", 400000, 2)]))
     seen = client.post("/api/receipts/photo", content=b"x", headers=h).json()
-    assert seen["matches"] and seen["items"] == [{"name": "Non oq", "total_tiyin": 400000}]
+    assert seen["matches"] and seen["items"] == [{"name": "Non oq", "total_tiyin": 400000, "quantity": 2}]
     body = {"merchant": "Лавка", "amount_tiyin": 400000, "items": seen["items"]}
     client.post("/api/transactions", json=body, headers=h)
     tx = client.get("/api/month", headers=h).json()["transactions"][0]
-    assert tx["items"] == seen["items"]
+    item = tx["items"][0]
+    assert item["unit_tiyin"] == 200000 and item["quantity"] == 2 and item["uzum"] is None
+    assert item["search_url"] == "https://uzum.uz/ru/search?query=Non%20oq"
     client.post("/api/consent", headers=auth(2))
     assert client.get("/api/month", headers=auth(2)).json()["transactions"] == []
